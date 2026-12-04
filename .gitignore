@@ -1,0 +1,57 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.env-delme
+*.pem
+*.key
+
+# Python bytecode & runtime
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environment
+.venv/
+venv/
+ENV/
+env/
+
+# Testing, typing & coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Local databases & persistent data
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite*
+!data/.gitkeep
+
+# Logs & audit records
+logs/*.log
+logs/*.jsonl
+!logs/.gitkeep
+
+# Operating system & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/.vite/
+
+# Internal notes & diagnostics
+ANALYSIS_AND_ENHANCEMENTS.md
+

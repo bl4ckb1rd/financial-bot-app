@@ -1,0 +1,48 @@
+# Version control
+.git/
+.gitignore
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+ENV/
+env/
+
+# Testing & quality tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Local databases, logs & persistent files
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite*
+logs/*.log
+logs/*.jsonl
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Node.js and Frontend local artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Operating system & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

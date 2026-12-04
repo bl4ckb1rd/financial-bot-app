@@ -1,0 +1,20 @@
+services:
+  financial-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: financial-bot-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - BOT_DRY_RUN=true
+      - BOT_SANDBOX_MODE=true
+      - BOT_DB_PATH=/app/data/bot.db
+      - BOT_AUDIT_LOG_PATH=/app/logs/audit.jsonl
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
