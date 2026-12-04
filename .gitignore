@@ -28,15 +28,11 @@ htmlcov/
 .tox/
 
 # Local databases & persistent data
-data/*.db
-data/*.db-shm
-data/*.db-wal
-data/*.sqlite*
+data/*
 !data/.gitkeep
 
 # Logs & audit records
-logs/*.log
-logs/*.jsonl
+logs/*
 !logs/.gitkeep
 
 # Operating system & editor artifacts
