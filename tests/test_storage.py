@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.dynamic_config import DynamicConfig
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.domain.models import (
     AssetAllocation,
     AuditLogEntry,
     BotState,
@@ -19,7 +19,7 @@ from ltc_bot.domain.models import (
     OrderStatus,
     OrderType,
 )
-from ltc_bot.services.storage import StorageService
+from financial_bot.services.storage import StorageService
 
 
 @pytest.fixture

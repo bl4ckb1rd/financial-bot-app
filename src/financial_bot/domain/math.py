@@ -2,7 +2,7 @@
 
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
-from ltc_bot.domain.models import GridLevel
+from financial_bot.domain.models import GridLevel
 
 
 class FinancialMathError(ValueError):

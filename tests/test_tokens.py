@@ -8,15 +8,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.tokens import (
+from financial_bot.config import Settings
+from financial_bot.domain.tokens import (
     TokenUsageRecord,
     calculate_token_cost,
 )
-from ltc_bot.main import app
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
+from financial_bot.main import app
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
 
 
 def test_calculate_token_cost() -> None:

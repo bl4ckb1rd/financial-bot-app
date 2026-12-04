@@ -9,14 +9,15 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.prompts import PromptTemplate
+from pydantic import SecretStr
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.models import (
     RiskLevel,
     SentimentClassification,
     SentimentResult,
 )
-from ltc_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
+from financial_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
 
 if TYPE_CHECKING:
     pass
@@ -72,7 +73,7 @@ class SentimentService:
                 self.llm = ChatOpenAI(
                     model=self.settings.LLM_MODEL,
                     temperature=0.1,
-                    api_key=self.settings.OPENAI_API_KEY,
+                    api_key=SecretStr(self.settings.OPENAI_API_KEY),
                 )
             except Exception as exc:
                 logger.warning("Failed to initialize ChatOpenAI: %s", exc)

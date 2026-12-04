@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.models import (
     RiskLevel,
     SentimentClassification,
     SentimentResult,
 )
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.strategy import GridStrategyService
 
 
 @pytest.fixture

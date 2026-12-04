@@ -6,12 +6,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from ltc_bot.config import Settings
-from ltc_bot.dependencies import get_app_settings, get_exchange, get_strategy
-from ltc_bot.domain.math import validate_order_sizing
-from ltc_bot.domain.models import Order, OrderSide, OrderType
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.config import Settings
+from financial_bot.dependencies import (
+    get_app_settings,
+    get_exchange,
+    get_strategy,
+)
+from financial_bot.domain.math import validate_order_sizing
+from financial_bot.domain.models import Order, OrderSide, OrderType
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.strategy import GridStrategyService
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 

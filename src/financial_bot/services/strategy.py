@@ -5,15 +5,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.math import (
+from financial_bot.config import Settings
+from financial_bot.domain.math import (
     calculate_grid_levels,
     calculate_pnl,
     quantize_down,
     quantize_price,
     validate_order_sizing,
 )
-from ltc_bot.domain.models import (
+from financial_bot.domain.models import (
     AuditLogEntry,
     Balance,
     BotState,
@@ -27,9 +27,9 @@ from ltc_bot.domain.models import (
     SentimentResult,
     Ticker,
 )
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
 
 logger = logging.getLogger(__name__)
 

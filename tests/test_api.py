@@ -7,22 +7,22 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from ltc_bot import dependencies
-from ltc_bot.config import Settings, get_settings
-from ltc_bot.dependencies import setup_dependencies
-from ltc_bot.domain.models import (
+from financial_bot import dependencies
+from financial_bot.config import Settings, get_settings
+from financial_bot.dependencies import setup_dependencies
+from financial_bot.domain.models import (
     Order,
     OrderSide,
     OrderStatus,
     OrderType,
 )
-from ltc_bot.main import app
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.main import app
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
+from financial_bot.services.strategy import GridStrategyService
 
 
 @pytest.fixture
@@ -214,7 +214,7 @@ async def test_api_bot_controls(client: httpx.AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_frontend_spa_serving(client: httpx.AsyncClient) -> None:
     """Verify root serves the Vue SPA or API fallback."""
-    from ltc_bot.main import create_app
+    from financial_bot.main import create_app
 
     root_resp = await client.get("/")
     assert root_resp.status_code == 200
@@ -222,7 +222,7 @@ async def test_frontend_spa_serving(client: httpx.AsyncClient) -> None:
         "<!DOCTYPE html>" in root_resp.text or "Antigravity" in root_resp.text
     )
 
-    with patch("ltc_bot.main.Path.is_dir", return_value=False):
+    with patch("financial_bot.main.Path.is_dir", return_value=False):
         test_app = create_app()
         test_client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=test_app),
@@ -445,5 +445,3 @@ async def test_api_bot_test_mode(
     )
     assert state["starting_capital_usd"] == state["total_equity_usd"]
     assert state["is_running"] is True
-
-

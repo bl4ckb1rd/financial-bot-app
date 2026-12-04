@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ltc_bot.domain.models import (
+from financial_bot.domain.models import (
     GridLevel,
     Order,
     OrderSide,
@@ -14,8 +14,8 @@ from ltc_bot.domain.models import (
     OrderType,
     SentimentResult,
 )
-from ltc_bot.services.storage import StorageService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.services.storage import StorageService
+from financial_bot.services.strategy import GridStrategyService
 
 
 @pytest.mark.asyncio

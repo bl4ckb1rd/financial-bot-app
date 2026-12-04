@@ -4,14 +4,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from ltc_bot.dependencies import get_storage
-from ltc_bot.domain.tokens import (
+from financial_bot.dependencies import get_storage
+from financial_bot.domain.tokens import (
     GroupByDimension,
     TokenUsageGroup,
     TokenUsageRecord,
     TokenUsageSummary,
 )
-from ltc_bot.services.storage import StorageService
+from financial_bot.services.storage import StorageService
 
 router = APIRouter(prefix="/tokens", tags=["Token Tracking & Cost"])
 

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import ccxt.async_support as ccxt
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.models import OrderSide, OrderStatus, OrderType
-from ltc_bot.services.exchange import (
+from financial_bot.config import Settings
+from financial_bot.domain.models import OrderSide, OrderStatus, OrderType
+from financial_bot.services.exchange import (
     ExchangeService,
     ExchangeServiceError,
     SecurityViolationError,
@@ -481,4 +481,3 @@ async def test_fetch_market_stats_unlisted_symbol_returns_zero_fallback(
     assert stats["volume_24h_usd"] == Decimal("0.00")
     assert stats["price_change_24h_pct"] == Decimal("0.00")
     assert stats["volatility_24h_pct"] == Decimal("0.00")
-

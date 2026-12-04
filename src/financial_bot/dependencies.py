@@ -1,12 +1,12 @@
 """Dependency injection providers for FastAPI endpoints."""
 
-from ltc_bot.config import Settings, get_settings
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.config import Settings, get_settings
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
+from financial_bot.services.strategy import GridStrategyService
 
 _settings: Settings | None = None
 _exchange_service: ExchangeService | None = None

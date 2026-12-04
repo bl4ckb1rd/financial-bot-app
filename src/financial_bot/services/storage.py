@@ -8,9 +8,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.dynamic_config import DynamicConfig
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.domain.models import (
     AssetAllocation,
     AuditLogEntry,
     BotState,
@@ -21,7 +21,7 @@ from ltc_bot.domain.models import (
     OrderStatus,
     OrderType,
 )
-from ltc_bot.domain.tokens import (
+from financial_bot.domain.tokens import (
     GroupByDimension,
     TimeframeMetrics,
     TokenUsageGroup,
@@ -833,9 +833,7 @@ class StorageService:
             params.append(since_iso)
         cursor.execute(query, params)
         row = cursor.fetchone()
-        cost_val = Decimal(str(round(row[3], 6))).quantize(
-            Decimal("0.000001")
-        )
+        cost_val = Decimal(str(round(row[3], 6))).quantize(Decimal("0.000001"))
         return TimeframeMetrics(
             prompt_tokens=int(row[0]),
             completion_tokens=int(row[1]),
@@ -847,9 +845,9 @@ class StorageService:
     def get_token_usage_summary(self) -> TokenUsageSummary:
         """Retrieve token consumption & cost totals across time horizons."""
         now = datetime.now(UTC)
-        today_start = (
-            now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        )
+        today_start = now.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
         week_start = (now - timedelta(days=7)).isoformat()
         month_start = (now - timedelta(days=30)).isoformat()
 
@@ -958,9 +956,9 @@ class StorageService:
                     prompt_tokens=int(row["prompt_tokens"]),
                     completion_tokens=int(row["completion_tokens"]),
                     total_tokens=int(row["total_tokens"]),
-                    cost_usd=Decimal(
-                        str(round(row["cost_usd"], 6))
-                    ).quantize(Decimal("0.000001")),
+                    cost_usd=Decimal(str(round(row["cost_usd"], 6))).quantize(
+                        Decimal("0.000001")
+                    ),
                     request_count=int(row["request_count"]),
                 )
                 for row in rows

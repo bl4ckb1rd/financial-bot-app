@@ -4,10 +4,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from ltc_bot.dependencies import get_exchange, get_portfolio
-from ltc_bot.domain.models import MarketTickerSummary, Ticker
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
+from financial_bot.dependencies import get_exchange, get_portfolio
+from financial_bot.domain.models import MarketTickerSummary, Ticker
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
 
 router = APIRouter(tags=["Market Data"])
 

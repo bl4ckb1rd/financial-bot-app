@@ -10,23 +10,23 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from ltc_bot.api.v1.router import api_v1_router
-from ltc_bot.config import Settings, get_settings
-from ltc_bot.dependencies import (
+from financial_bot.api.v1.router import api_v1_router
+from financial_bot.config import Settings, get_settings
+from financial_bot.dependencies import (
     setup_dependencies,
 )
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
+from financial_bot.services.strategy import GridStrategyService
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
-logger = logging.getLogger("ltc_bot")
+logger = logging.getLogger("financial_bot")
 
 
 class EndpointFilter(logging.Filter):
@@ -73,9 +73,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     exchange_svc = ExchangeService(settings=settings)
     storage_svc = StorageService(settings=settings)
-    sentiment_svc = SentimentService(
-        settings=settings, storage=storage_svc
-    )
+    sentiment_svc = SentimentService(settings=settings, storage=storage_svc)
     evaluator_svc = AssetEvaluatorService(
         settings=settings,
         exchange=exchange_svc,

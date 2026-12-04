@@ -5,19 +5,19 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
     RiskLevel,
     SentimentClassification,
     SentimentResult,
 )
-from ltc_bot.services.evaluator import (
+from financial_bot.services.evaluator import (
     AssetEvaluatorService,
 )
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.sentiment import SentimentService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.sentiment import SentimentService
 
 
 @pytest.fixture

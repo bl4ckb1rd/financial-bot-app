@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ltc_bot.domain.math import (
+from financial_bot.domain.math import (
     FinancialMathError,
     calculate_dynamic_grid_bounds,
     calculate_grid_levels,
@@ -277,7 +277,7 @@ def test_calculate_grid_levels_errors() -> None:
 def test_calculate_grid_levels_total_exceeds_capital() -> None:
     """Verify assertion error when total allocated capital exceeds capital."""
     with patch(
-        "ltc_bot.domain.math.quantize_down",
+        "financial_bot.domain.math.quantize_down",
         return_value=Decimal("50.0"),  # Artificially high qty
     ):
         with pytest.raises(FinancialMathError, match="exceeds"):

@@ -8,9 +8,9 @@ from typing import Any
 
 import ccxt.async_support as ccxt
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.math import quantize_down
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.math import quantize_down
+from financial_bot.domain.models import (
     Balance,
     Order,
     OrderSide,

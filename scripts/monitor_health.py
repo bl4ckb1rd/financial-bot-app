@@ -8,9 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 
-BASE_URL = os.environ.get(
-    "BOT_BASE_URL", "http://localhost:8000"
-).rstrip("/")
+BASE_URL = os.environ.get("BOT_BASE_URL", "http://localhost:8000").rstrip("/")
 
 
 def fetch_json(endpoint: str) -> dict | list | None:

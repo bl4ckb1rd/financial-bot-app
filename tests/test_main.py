@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 
-from ltc_bot.main import (
+from financial_bot.main import (
     _sentiment_worker,
     _trading_engine_worker,
     create_app,
@@ -53,8 +53,11 @@ async def test_app_lifespan() -> None:
     """Verify lifespan startup, dependency initialization, and shutdown."""
     app = FastAPI()
     with (
-        patch("ltc_bot.main._trading_engine_worker", new_callable=AsyncMock),
-        patch("ltc_bot.main._sentiment_worker", new_callable=AsyncMock),
+        patch(
+            "financial_bot.main._trading_engine_worker",
+            new_callable=AsyncMock,
+        ),
+        patch("financial_bot.main._sentiment_worker", new_callable=AsyncMock),
     ):
         async with lifespan(app):
             pass  # Startup completed
@@ -72,18 +75,21 @@ async def test_app_lifespan_autoresumes_if_previously_running() -> None:
     """Verify lifespan auto-starts portfolio if is_running was True."""
     app = FastAPI()
     with (
-        patch("ltc_bot.main._trading_engine_worker", new_callable=AsyncMock),
-        patch("ltc_bot.main._sentiment_worker", new_callable=AsyncMock),
         patch(
-            "ltc_bot.services.portfolio.PortfolioManagerService.start",
+            "financial_bot.main._trading_engine_worker",
+            new_callable=AsyncMock,
+        ),
+        patch("financial_bot.main._sentiment_worker", new_callable=AsyncMock),
+        patch(
+            "financial_bot.services.portfolio.PortfolioManagerService.start",
             new_callable=AsyncMock,
         ) as mock_start,
         patch(
-            "ltc_bot.services.portfolio.PortfolioManagerService.pause_for_shutdown",
+            "financial_bot.services.portfolio.PortfolioManagerService.pause_for_shutdown",
             new_callable=AsyncMock,
         ) as mock_pause,
         patch(
-            "ltc_bot.services.storage.StorageService.load_state",
+            "financial_bot.services.storage.StorageService.load_state",
             return_value=MagicMock(is_running=True),
         ),
     ):
@@ -91,4 +97,3 @@ async def test_app_lifespan_autoresumes_if_previously_running() -> None:
             mock_start.assert_awaited_once()
 
         mock_pause.assert_awaited_once()
-

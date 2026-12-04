@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from ltc_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.domain.dynamic_config import DynamicConfig
 
 
 def test_dynamic_config_defaults() -> None:

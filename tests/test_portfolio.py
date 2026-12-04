@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.dynamic_config import DynamicConfig
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
     Balance,
@@ -22,11 +22,11 @@ from ltc_bot.domain.models import (
     OrderType,
     SentimentClassification,
 )
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
 
 
 @pytest.fixture
@@ -810,11 +810,6 @@ async def test_portfolio_start_test_mode(
     assert portfolio.dynamic_config.use_real_balance is False
     assert portfolio.dynamic_config.allocation_mode == "autonomous"
     assert (
-        portfolio.dynamic_config.max_capital_usd
-        == state.starting_capital_usd
+        portfolio.dynamic_config.max_capital_usd == state.starting_capital_usd
     )
     assert mock_evaluator.evaluate_assets.called
-
-
-
-

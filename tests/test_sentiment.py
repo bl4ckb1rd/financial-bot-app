@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.models import (
     RiskLevel,
     SentimentClassification,
 )
-from ltc_bot.services.sentiment import SentimentService
+from financial_bot.services.sentiment import SentimentService
 
 
 @pytest.fixture

@@ -6,10 +6,10 @@ import time
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.dynamic_config import DynamicConfig
-from ltc_bot.domain.math import quantize_down
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.domain.math import quantize_down
+from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
     Balance,
@@ -22,11 +22,11 @@ from ltc_bot.domain.models import (
     PortfolioAnalytics,
     TradeRecord,
 )
-from ltc_bot.services.evaluator import AssetEvaluatorService
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.sentiment import SentimentService
-from ltc_bot.services.storage import StorageService
-from ltc_bot.services.strategy import GridStrategyService
+from financial_bot.services.evaluator import AssetEvaluatorService
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.sentiment import SentimentService
+from financial_bot.services.storage import StorageService
+from financial_bot.services.strategy import GridStrategyService
 
 logger = logging.getLogger(__name__)
 
@@ -379,9 +379,8 @@ class PortfolioManagerService:
         starting_cap = self.starting_capital_usd
         if starting_cap <= Decimal("0.00") and self.storage is not None:
             saved_state = self.storage.load_state()
-            if (
-                saved_state
-                and saved_state.starting_capital_usd > Decimal("0.00")
+            if saved_state and saved_state.starting_capital_usd > Decimal(
+                "0.00"
             ):
                 starting_cap = saved_state.starting_capital_usd
                 self.starting_capital_usd = starting_cap

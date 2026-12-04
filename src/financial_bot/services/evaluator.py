@@ -11,18 +11,18 @@ from langchain_core.messages import SystemMessage
 from langchain_core.output_parsers import PydanticOutputParser
 from pydantic import BaseModel, Field, SecretStr
 
-from ltc_bot.config import Settings
-from ltc_bot.domain.math import compute_asset_allocations
-from ltc_bot.domain.models import (
+from financial_bot.config import Settings
+from financial_bot.domain.math import compute_asset_allocations
+from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
     CoinEvaluation,
     CoinRankingResult,
     SentimentClassification,
 )
-from ltc_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.sentiment import SentimentService
+from financial_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.sentiment import SentimentService
 
 logger = logging.getLogger(__name__)
 

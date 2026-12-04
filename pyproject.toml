@@ -1,7 +1,7 @@
 [project]
-name = "ltc-bot"
+name = "financial-bot"
 version = "0.1.0"
-description = "Automated cryptocurrency spot trading bot for LTC/USDT"
+description = "Automated multi-crypto spot grid trading bot"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -57,7 +57,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.coverage.run]
-source = ["src/ltc_bot"]
+source = ["src/financial_bot"]
 branch = true
 
 [tool.coverage.report]

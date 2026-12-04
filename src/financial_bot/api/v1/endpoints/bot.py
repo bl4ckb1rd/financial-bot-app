@@ -6,8 +6,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
-from ltc_bot.dependencies import get_portfolio, get_storage
-from ltc_bot.domain.models import (
+from financial_bot.dependencies import get_portfolio, get_storage
+from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
     AuditLogEntry,
@@ -16,8 +16,8 @@ from ltc_bot.domain.models import (
     PortfolioAnalytics,
     TradeRecord,
 )
-from ltc_bot.services.portfolio import PortfolioManagerService
-from ltc_bot.services.storage import StorageService
+from financial_bot.services.portfolio import PortfolioManagerService
+from financial_bot.services.storage import StorageService
 
 router = APIRouter(prefix="/bot", tags=["Bot Control"])
 
@@ -152,4 +152,3 @@ async def start_test_mode(
 ) -> BotState:
     """Initialize AI Test & Benchmark mode with random budget and LLM."""
     return await portfolio.start_test_mode()
-

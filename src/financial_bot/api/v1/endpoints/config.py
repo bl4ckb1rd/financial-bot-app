@@ -4,9 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from ltc_bot.dependencies import get_portfolio
-from ltc_bot.domain.dynamic_config import DynamicConfig
-from ltc_bot.services.portfolio import PortfolioManagerService
+from financial_bot.dependencies import get_portfolio
+from financial_bot.domain.dynamic_config import DynamicConfig
+from financial_bot.services.portfolio import PortfolioManagerService
 
 router = APIRouter(prefix="/config", tags=["Configuration"])
 

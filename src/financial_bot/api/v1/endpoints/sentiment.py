@@ -4,9 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from ltc_bot.dependencies import get_sentiment
-from ltc_bot.domain.models import SentimentResult
-from ltc_bot.services.sentiment import SentimentService
+from financial_bot.dependencies import get_sentiment
+from financial_bot.domain.models import SentimentResult
+from financial_bot.services.sentiment import SentimentService
 
 router = APIRouter(prefix="/sentiment", tags=["Sentiment & Risk"])
 

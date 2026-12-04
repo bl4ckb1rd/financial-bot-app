@@ -4,10 +4,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from ltc_bot.dependencies import get_exchange, get_portfolio
-from ltc_bot.domain.models import Balance
-from ltc_bot.services.exchange import ExchangeService
-from ltc_bot.services.portfolio import PortfolioManagerService
+from financial_bot.dependencies import get_exchange, get_portfolio
+from financial_bot.domain.models import Balance
+from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.portfolio import PortfolioManagerService
 
 router = APIRouter(prefix="/balances", tags=["Balances"])
 
