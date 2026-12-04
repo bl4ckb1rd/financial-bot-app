@@ -1,5 +1,34 @@
 # Financial Bot — Multi-Crypto Spot Grid Trading Bot
 
+## Disclaimer
+
+> [!WARNING]
+> **Use at Your Own Risk — Not Financial Advice**
+
+This software is a **personal, experimental, and educational project**
+provided **"AS IS"**, without warranty of any kind, express or implied,
+including but not limited to the warranties of merchantability, fitness for a
+particular purpose, and noninfringement.
+
+- **No Financial Advice**: Nothing in this repository constitutes financial,
+  investment, trading, legal, or tax advice. The author is not a licensed
+  financial advisor or broker-dealer.
+- **High Risk of Loss**: Cryptocurrency trading involves substantial risk of
+  loss and is not suitable for every investor. Automated trading software can
+  malfunction, misinterpret market conditions, or incur significant losses due
+  to market volatility, exchange downtime, API changes, or software bugs.
+- **No Guarantee of Performance**: Past results, simulations, or dry-run
+  (paper trading) metrics do not guarantee future performance.
+- **Limitation of Liability**: In no event shall the author or contributors be
+  liable for any claim, damages, financial losses, lost profits, or other
+  liability arising from the use, misuse, or inability to use this software.
+
+By downloading, running, or modifying this software, you acknowledge that you
+are **solely responsible** for your own trading decisions, API credentials,
+risk management, and compliance with applicable laws in your jurisdiction.
+
+---
+
 Automated, deterministic multi-cryptocurrency spot grid trading bot
 (`financial_bot`) built with FastAPI, CCXT (Bybit/Binance), SQLite persistence,
 LangChain/OpenAI sentiment & asset evaluation (with local rule-based fallback),
@@ -42,31 +71,3 @@ uv run mypy src
 # Start the application server (dry-run by default)
 uv run uvicorn financial_bot.main:app --host 0.0.0.0 --port 8000
 ```
-
-## Disclaimer
-
-> [!WARNING]
-> **Use at Your Own Risk — Not Financial Advice**
-
-This software is a **personal, experimental, and educational project**
-provided **"AS IS"**, without warranty of any kind, express or implied,
-including but not limited to the warranties of merchantability, fitness for a
-particular purpose, and noninfringement.
-
-- **No Financial Advice**: Nothing in this repository constitutes financial,
-  investment, trading, legal, or tax advice. The author is not a licensed
-  financial advisor or broker-dealer.
-- **High Risk of Loss**: Cryptocurrency trading involves substantial risk of
-  loss and is not suitable for every investor. Automated trading software can
-  malfunction, misinterpret market conditions, or incur significant losses due
-  to market volatility, exchange downtime, API changes, or software bugs.
-- **No Guarantee of Performance**: Past results, simulations, or dry-run
-  (paper trading) metrics do not guarantee future performance.
-- **Limitation of Liability**: In no event shall the author or contributors be
-  liable for any claim, damages, financial losses, lost profits, or other
-  liability arising from the use, misuse, or inability to use this software.
-
-By downloading, running, or modifying this software, you acknowledge that you
-are **solely responsible** for your own trading decisions, API credentials,
-risk management, and compliance with applicable laws in your jurisdiction.
-
