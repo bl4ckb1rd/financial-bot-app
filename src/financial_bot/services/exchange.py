@@ -284,7 +284,15 @@ class ExchangeService:
 
         client = self._get_client()
         try:
-            raw = await client.fetch_balance()
+            try:
+                raw = await client.fetch_balance()
+            except Exception as bal_exc:
+                if (
+                    self.settings.EXCHANGE or ""
+                ).lower() == "bybit" and "10005" in str(bal_exc):
+                    raw = await self._fetch_bybit_unified_coins_balance(client)
+                else:
+                    raise
             result: dict[str, Balance] = {}
             total_map = (
                 raw.get("total", {})
@@ -355,6 +363,49 @@ class ExchangeService:
             raise ExchangeServiceError(
                 f"Failed to fetch balances: {exc}"
             ) from exc
+
+    async def _fetch_bybit_unified_coins_balance(
+        self, client: Any
+    ) -> dict[str, dict[str, str]]:
+        """Fallback to Bybit V5 query-account-coins-balance for UTA keys."""
+        coins: list[str] = []
+        seen: set[str] = set()
+        for sym in self.settings.SUPPORTED_SYMBOLS:
+            base = sym.split("/")[0].strip()
+            if base and base not in seen:
+                seen.add(base)
+                coins.append(base)
+        for extra in (
+            self.settings.BASE_CURRENCY,
+            self.settings.QUOTE_CURRENCY,
+        ):
+            if extra and extra not in seen:
+                seen.add(extra)
+                coins.append(extra)
+
+        total_map: dict[str, str] = {}
+        free_map: dict[str, str] = {}
+        used_map: dict[str, str] = {}
+
+        for i in range(0, len(coins), 10):
+            batch = ",".join(coins[i : i + 10])
+            resp = (
+                await client.privateGetV5AssetTransferQueryAccountCoinsBalance(
+                    {"accountType": "UNIFIED", "coin": batch}
+                )
+            )
+            for item in resp.get("result", {}).get("balance", []):
+                coin = str(item.get("coin", "")).strip()
+                if not coin:
+                    continue
+                total = Decimal(str(item.get("walletBalance") or "0.0"))
+                free = Decimal(str(item.get("transferBalance") or "0.0"))
+                used = max(Decimal("0.0"), total - free)
+                total_map[coin] = str(total)
+                free_map[coin] = str(free)
+                used_map[coin] = str(used)
+
+        return {"total": total_map, "free": free_map, "used": used_map}
 
     async def discover_tradeable_balance_assets(
         self, quote_currency: str = "USDT"

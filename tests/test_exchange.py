@@ -481,3 +481,42 @@ async def test_fetch_market_stats_unlisted_symbol_returns_zero_fallback(
     assert stats["volume_24h_usd"] == Decimal("0.00")
     assert stats["price_change_24h_pct"] == Decimal("0.00")
     assert stats["volatility_24h_pct"] == Decimal("0.00")
+
+
+@pytest.mark.asyncio
+async def test_fetch_balances_bybit_10005_fallback(
+    test_settings: Settings,
+) -> None:
+    """Verify Bybit 10005 PermissionDenied falls back to coins balance."""
+    test_settings.EXCHANGE = "bybit"
+    test_settings.DRY_RUN = False
+    mock_client = AsyncMock()
+    mock_client.fetch_balance.side_effect = Exception(
+        'bybit {"retCode":10005,"retMsg":"Permission denied"}'
+    )
+    mock_client.privateGetV5AssetTransferQueryAccountCoinsBalance = AsyncMock(
+        return_value={
+            "result": {
+                "balance": [
+                    {
+                        "coin": "USDT",
+                        "transferBalance": "100",
+                        "walletBalance": "100",
+                    },
+                    {
+                        "coin": "BTC",
+                        "transferBalance": "0.1",
+                        "walletBalance": "0.2",
+                    },
+                ]
+            }
+        }
+    )
+    svc = ExchangeService(settings=test_settings, client=mock_client)
+    balances = await svc.fetch_balances()
+    assert balances["USDT"].free == Decimal("100")
+    assert balances["USDT"].total == Decimal("100")
+    assert balances["USDT"].used == Decimal("0")
+    assert balances["BTC"].free == Decimal("0.1")
+    assert balances["BTC"].total == Decimal("0.2")
+    assert balances["BTC"].used == Decimal("0.1")
