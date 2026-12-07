@@ -71,3 +71,20 @@ uv run mypy src
 # Start the application server (dry-run by default)
 uv run uvicorn financial_bot.main:app --host 0.0.0.0 --port 8000
 ```
+
+## Exchange Setup (Bybit)
+
+> [!IMPORTANT]
+> **IP-Restricted API Keys Required for Live Trading**
+
+On Bybit Unified Trading Accounts (UTA), Read-Write API keys without IP
+restrictions (`*`) may fail with `retCode 10005 (Permission denied)` on
+`v5/account/wallet-balance`, `v5/order/realtime`, and `v5/order/create`.
+
+When creating your Bybit API key for live trading (`BOT_DRY_RUN=false`):
+1. Enable **IP Restriction** and bind the key to your server's public egress
+   IP address (this also prevents the 90-day key expiration).
+2. Grant **Read-Write** with **Spot Trade** (and **Contract/Unified** order
+   permissions if available on your account, or **Account Transfer** for the
+   built-in balance fallback).
+3. Keep **Withdrawals** disabled.
