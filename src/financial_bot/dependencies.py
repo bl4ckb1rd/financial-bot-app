@@ -1,8 +1,11 @@
 """Dependency injection providers for FastAPI endpoints."""
 
 from financial_bot.config import Settings, get_settings
+from financial_bot.services.breakout_manager import BreakoutTradeManager
+from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
 from financial_bot.services.evaluator import AssetEvaluatorService
 from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.market_scanner import BybitMarketScanner
 from financial_bot.services.portfolio import PortfolioManagerService
 from financial_bot.services.sentiment import SentimentService
 from financial_bot.services.storage import StorageService
@@ -15,6 +18,9 @@ _storage_service: StorageService | None = None
 _strategy_service: GridStrategyService | None = None
 _evaluator_service: AssetEvaluatorService | None = None
 _portfolio_service: PortfolioManagerService | None = None
+_market_scanner: BybitMarketScanner | None = None
+_breakout_scorer: BreakoutProbabilityEngine | None = None
+_breakout_manager: BreakoutTradeManager | None = None
 
 
 def setup_dependencies(
@@ -25,11 +31,15 @@ def setup_dependencies(
     storage_service: StorageService | None = None,
     evaluator_service: AssetEvaluatorService | None = None,
     portfolio_service: PortfolioManagerService | None = None,
+    market_scanner: BybitMarketScanner | None = None,
+    breakout_scorer: BreakoutProbabilityEngine | None = None,
+    breakout_manager: BreakoutTradeManager | None = None,
 ) -> None:
     """Initialize global service singletons for dependency injection."""
     global _settings, _exchange_service, _sentiment_service
     global _storage_service, _strategy_service
     global _evaluator_service, _portfolio_service
+    global _market_scanner, _breakout_scorer, _breakout_manager
     _settings = settings
     _exchange_service = exchange_service
     _sentiment_service = sentiment_service
@@ -37,6 +47,9 @@ def setup_dependencies(
     _strategy_service = strategy_service
     _evaluator_service = evaluator_service
     _portfolio_service = portfolio_service
+    _market_scanner = market_scanner
+    _breakout_scorer = breakout_scorer
+    _breakout_manager = breakout_manager
 
 
 def get_app_settings() -> Settings:
@@ -128,3 +141,42 @@ def get_portfolio() -> PortfolioManagerService:
             storage=storage,
         )
     return _portfolio_service
+
+
+def get_market_scanner() -> BybitMarketScanner:
+    """Provide Bybit v5 market scanner singleton."""
+    global _market_scanner
+    if _market_scanner is None:
+        settings = get_app_settings()
+        _market_scanner = BybitMarketScanner(settings=settings)
+    return _market_scanner
+
+
+def get_breakout_scorer() -> BreakoutProbabilityEngine:
+    """Provide calibrated breakout probability scorer singleton."""
+    global _breakout_scorer
+    if _breakout_scorer is None:
+        settings = get_app_settings()
+        _breakout_scorer = BreakoutProbabilityEngine(settings=settings)
+    return _breakout_scorer
+
+
+def get_breakout_manager() -> BreakoutTradeManager:
+    """Provide altcoin breakout trade manager singleton."""
+    global _breakout_manager
+    if _breakout_manager is None:
+        settings = get_app_settings()
+        exchange = get_exchange()
+        scanner = get_market_scanner()
+        scorer = get_breakout_scorer()
+        sentiment = get_sentiment()
+        storage = get_storage()
+        _breakout_manager = BreakoutTradeManager(
+            settings=settings,
+            exchange=exchange,
+            scanner=scanner,
+            scorer=scorer,
+            sentiment_service=sentiment,
+            storage=storage,
+        )
+    return _breakout_manager

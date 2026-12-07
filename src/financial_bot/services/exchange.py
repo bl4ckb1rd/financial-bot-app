@@ -90,6 +90,21 @@ class ExchangeService:
         self._paper_orders: dict[str, Order] = {}
         self._last_ticker: Ticker | None = None
         self._enable_legacy_paper_base_init: bool = True
+        self._custom_symbol_rules: dict[str, dict[str, Decimal]] = {}
+
+    def register_symbol_rules(
+        self,
+        symbol: str,
+        step_size: Decimal,
+        tick_size: Decimal,
+        min_notional: Decimal,
+    ) -> None:
+        """Cache exchange precision rules for dynamically discovered pairs."""
+        self._custom_symbol_rules[symbol] = {
+            "step_size": step_size,
+            "tick_size": tick_size,
+            "min_notional": min_notional,
+        }
 
     def reset_paper_wallet(
         self, budget: Decimal, quote_currency: str = "USDT"
@@ -108,6 +123,8 @@ class ExchangeService:
 
     def get_symbol_rules(self, symbol: str) -> dict[str, Decimal]:
         """Return precision rules and min_notional for symbol."""
+        if symbol in self._custom_symbol_rules:
+            return self._custom_symbol_rules[symbol].copy()
         if symbol in DEFAULT_MARKET_RULES:
             return DEFAULT_MARKET_RULES[symbol].copy()
 

@@ -69,6 +69,10 @@ class Settings(BaseSettings):
         default=True,
         description="Dry-run/paper-trading mode flag",
     )
+    TRADING_MODE: str = Field(
+        default="paper",
+        description="Execution mode guardrail: paper, testnet, or live",
+    )
     PASS_CREDENTIALS_IN_DRY_RUN: bool = Field(
         default=False,
         description="Pass exchange API credentials even when DRY_RUN is True",
@@ -76,6 +80,64 @@ class Settings(BaseSettings):
     SANDBOX_MODE: bool = Field(
         default=True,
         description="CCXT exchange sandbox mode flag",
+    )
+
+    # --- Altcoin Breakout Scanner & Probability Engine ---
+    BREAKOUT_SCANNER_ENABLED: bool = Field(
+        default=False,
+        description="Enable periodic background altcoin breakout scanning",
+    )
+    BYBIT_PUBLIC_API_BASE_URL: str = Field(
+        default="https://api.bybit.com",
+        description="Bybit API v5 base URL for public market data",
+    )
+    BREAKOUT_SCAN_INTERVAL_SECONDS: int = Field(
+        default=300,
+        description="Seconds between automatic altcoin breakout scans",
+    )
+    BREAKOUT_CANDIDATE_LIMIT: int = Field(
+        default=25,
+        description="Max Stage-2 altcoin pairs fetched per scan cycle",
+    )
+    BREAKOUT_MIN_TURNOVER_24H_USD: Decimal = Field(
+        default=Decimal("5000000.00"),
+        description="Minimum 24h spot USDT turnover for universe inclusion",
+    )
+    BREAKOUT_MAX_SPREAD_BPS: Decimal = Field(
+        default=Decimal("35.0"),
+        description="Maximum top-of-book bid-ask spread in basis points",
+    )
+    BREAKOUT_MAX_SLIPPAGE_BPS: Decimal = Field(
+        default=Decimal("40.0"),
+        description="Maximum estimated entry slippage in basis points",
+    )
+    BREAKOUT_PROBABILITY_THRESHOLD: Decimal = Field(
+        default=Decimal("0.72"),
+        description="Minimum calibrated breakout probability to enter",
+    )
+    BREAKOUT_CAPITAL_ALLOCATION_USD: Decimal = Field(
+        default=Decimal("100.00"),
+        description="Dedicated capital budget for altcoin breakout trades",
+    )
+    BREAKOUT_MAX_SINGLE_POSITION_USD: Decimal = Field(
+        default=Decimal("40.00"),
+        description="Maximum USD notional per single breakout position",
+    )
+    BREAKOUT_RISK_PER_TRADE_PCT: Decimal = Field(
+        default=Decimal("0.02"),
+        description="Max fraction of breakout capital risked per trade",
+    )
+    BREAKOUT_MAX_CONCURRENT_POSITIONS: int = Field(
+        default=3,
+        description="Hard limit on concurrent open altcoin positions",
+    )
+    BREAKOUT_MAX_DAILY_DRAWDOWN_PCT: Decimal = Field(
+        default=Decimal("0.05"),
+        description="Hard daily drawdown circuit breaker (fraction)",
+    )
+    BREAKOUT_COOLDOWN_MINUTES: int = Field(
+        default=240,
+        description="Per-symbol cooldown in minutes after stop-out",
     )
 
     GRID_NUM_LEVELS: int = Field(

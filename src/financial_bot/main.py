@@ -15,8 +15,11 @@ from financial_bot.config import Settings, get_settings
 from financial_bot.dependencies import (
     setup_dependencies,
 )
+from financial_bot.services.breakout_manager import BreakoutTradeManager
+from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
 from financial_bot.services.evaluator import AssetEvaluatorService
 from financial_bot.services.exchange import ExchangeService
+from financial_bot.services.market_scanner import BybitMarketScanner
 from financial_bot.services.portfolio import PortfolioManagerService
 from financial_bot.services.sentiment import SentimentService
 from financial_bot.services.storage import StorageService
@@ -67,6 +70,29 @@ async def _sentiment_worker(
         await asyncio.sleep(interval)
 
 
+async def _breakout_worker(
+    manager: BreakoutTradeManager,
+    scan_interval: int,
+    poll_interval: int,
+    enabled: bool,
+) -> None:
+    """Background worker ticking breakout exits and running periodic scans."""
+    elapsed = scan_interval
+    while True:
+        try:
+            if manager.positions:
+                await manager.tick_positions()
+            if enabled and elapsed >= scan_interval:
+                await manager.scan_and_score(auto_execute=True)
+                elapsed = 0
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.error("Error in breakout worker loop: %s", exc)
+        await asyncio.sleep(poll_interval)
+        elapsed += poll_interval
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application startup, background tasks, and graceful shutdown."""
@@ -93,6 +119,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         evaluator=evaluator_svc,
         storage=storage_svc,
     )
+    scanner_svc = BybitMarketScanner(settings=settings)
+    scorer_svc = BreakoutProbabilityEngine(settings=settings)
+    breakout_mgr = BreakoutTradeManager(
+        settings=settings,
+        exchange=exchange_svc,
+        scanner=scanner_svc,
+        scorer=scorer_svc,
+        sentiment_service=sentiment_svc,
+        storage=storage_svc,
+    )
     setup_dependencies(
         settings=settings,
         exchange_service=exchange_svc,
@@ -101,10 +137,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         storage_service=storage_svc,
         evaluator_service=evaluator_svc,
         portfolio_service=portfolio_svc,
+        market_scanner=scanner_svc,
+        breakout_scorer=scorer_svc,
+        breakout_manager=breakout_mgr,
     )
 
     logger.info(
-        "Trading Bot initialized. Dry-run=%s, Capital=$%s",
+        "Trading Bot initialized. Mode=%s, Dry-run=%s, Capital=$%s",
+        breakout_mgr.trading_mode.value,
         settings.DRY_RUN,
         settings.STARTING_BALANCE_USD,
     )
@@ -124,6 +164,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     sentiment_task = asyncio.create_task(
         _sentiment_worker(sentiment_svc, settings.SENTIMENT_INTERVAL_SECONDS)
     )
+    breakout_task = asyncio.create_task(
+        _breakout_worker(
+            breakout_mgr,
+            settings.BREAKOUT_SCAN_INTERVAL_SECONDS,
+            settings.POLL_INTERVAL_SECONDS,
+            settings.BREAKOUT_SCANNER_ENABLED,
+        )
+    )
 
     try:
         yield
@@ -131,8 +179,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Initiating graceful shutdown...")
         tick_task.cancel()
         sentiment_task.cancel()
-        await asyncio.gather(tick_task, sentiment_task, return_exceptions=True)
+        breakout_task.cancel()
+        await asyncio.gather(
+            tick_task, sentiment_task, breakout_task, return_exceptions=True
+        )
         await portfolio_svc.pause_for_shutdown()
+        await scanner_svc.close()
         await exchange_svc.close()
         logger.info("Trading bot shutdown completed.")
 

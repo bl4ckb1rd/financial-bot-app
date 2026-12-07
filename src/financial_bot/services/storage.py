@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from financial_bot.config import Settings
+from financial_bot.domain.breakout import BreakoutPosition, BreakoutSignal
 from financial_bot.domain.dynamic_config import DynamicConfig
 from financial_bot.domain.models import (
     AssetAllocation,
@@ -246,6 +247,29 @@ class StorageService:
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_token_usage_model "
                 "ON token_usage(model)"
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS breakout_positions (
+                    id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    opened_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS breakout_signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    probability TEXT NOT NULL,
+                    is_actionable INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
             )
             conn.commit()
 
@@ -962,4 +986,95 @@ class StorageService:
                     request_count=int(row["request_count"]),
                 )
                 for row in rows
+            ]
+
+    def save_breakout_position(self, position: BreakoutPosition) -> None:
+        """Persist or update a breakout trade position."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO breakout_positions (
+                    id, symbol, status, opened_at, payload_json
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    payload_json = excluded.payload_json
+                """,
+                (
+                    position.id,
+                    position.symbol,
+                    position.status.value,
+                    position.opened_at,
+                    position.model_dump_json(),
+                ),
+            )
+            conn.commit()
+
+    def load_breakout_positions(
+        self, status: str | None = None
+    ) -> list[BreakoutPosition]:
+        """Load persisted breakout positions optionally filtered by status."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if status is not None:
+                cursor.execute(
+                    """
+                    SELECT payload_json FROM breakout_positions
+                    WHERE status = ? ORDER BY opened_at DESC
+                    """,
+                    (status,),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT payload_json FROM breakout_positions
+                    ORDER BY opened_at DESC
+                    """
+                )
+            rows = cursor.fetchall()
+            return [
+                BreakoutPosition.model_validate_json(r["payload_json"])
+                for r in rows
+            ]
+
+    def save_breakout_signals(self, signals: list[BreakoutSignal]) -> None:
+        """Persist a batch of scanned breakout signals."""
+        if not signals:
+            return
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            for sig in signals:
+                cursor.execute(
+                    """
+                    INSERT INTO breakout_signals (
+                        timestamp, symbol, probability,
+                        is_actionable, payload_json
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sig.timestamp,
+                        sig.symbol,
+                        str(sig.probability),
+                        1 if sig.is_actionable else 0,
+                        sig.model_dump_json(),
+                    ),
+                )
+            conn.commit()
+
+    def load_breakout_signals(self, limit: int = 50) -> list[BreakoutSignal]:
+        """Load most recent scanned breakout signals."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT payload_json FROM breakout_signals
+                ORDER BY id DESC LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cursor.fetchall()
+            return [
+                BreakoutSignal.model_validate_json(r["payload_json"])
+                for r in rows
             ]
