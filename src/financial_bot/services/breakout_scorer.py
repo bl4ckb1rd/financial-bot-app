@@ -204,22 +204,77 @@ def compute_breakout_proximity(
     return _clamp01(below_score)
 
 
-def compute_rvol(candles: list[Candle], period: int = 20) -> Decimal:
-    """Compute Relative Volume of latest bar vs prior `period` average."""
+def compute_rvol(
+    candles: list[Candle],
+    period: int = 20,
+    interval_seconds: int | None = None,
+    now_ms: int | None = None,
+    min_elapsed_fraction: Decimal = Decimal("0.20"),
+) -> Decimal:
+    """Compute hybrid Relative Volume resilient to newly opened partial bars.
+
+    When `interval_seconds` is provided and `candles[-1]` is still open
+    (`0 <= now_ms - candles[-1].timestamp < interval_seconds * 1000`), returns
+    `max(rvol_closed, rvol_current)` where:
+    - `rvol_closed` is the last fully closed bar (`candles[-2]`) vs its prior
+      `period` closed bars.
+    - `rvol_current` uses the raw in-progress RVOL immediately (catching sudden
+      volume explosions) plus a damped time-paced projection once at least
+      `min_elapsed_fraction` (default 20%) of the candle has elapsed.
+
+    For closed historical candles (e.g. backtesting) or when `interval_seconds`
+    is omitted, evaluates `candles[-1]` directly against its prior `period`.
+    """
     if len(candles) < 3:
         return DEC_ONE
-    history = (
-        candles[-(period + 1) : -1]
-        if len(candles) > period
-        else (candles[:-1])
+
+    def _bar_rvol(bar_idx: int) -> Decimal:
+        start = max(0, bar_idx - period)
+        hist = candles[start:bar_idx]
+        if not hist:
+            return DEC_ONE
+        avg_v = sum((c.volume for c in hist), DEC_ZERO) / Decimal(
+            str(len(hist))
+        )
+        if avg_v <= DEC_ZERO:
+            return DEC_ONE
+        return candles[bar_idx].volume / avg_v
+
+    is_partial = False
+    elapsed_frac = DEC_ONE
+    if interval_seconds is not None and interval_seconds > 0:
+        ref_ms = (
+            now_ms
+            if now_ms is not None
+            else int(datetime.now(UTC).timestamp() * 1000)
+        )
+        duration_ms = interval_seconds * 1000
+        elapsed_ms = ref_ms - candles[-1].timestamp
+        if 0 <= elapsed_ms < duration_ms:
+            is_partial = True
+            elapsed_frac = Decimal(str(elapsed_ms)) / Decimal(str(duration_ms))
+
+    if not is_partial:
+        return _bar_rvol(len(candles) - 1).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+    rvol_closed = _bar_rvol(len(candles) - 2)
+    rvol_cur_raw = _bar_rvol(len(candles) - 1)
+    rvol_cur = rvol_cur_raw
+
+    if elapsed_frac >= min_elapsed_fraction:
+        projected = rvol_cur_raw / elapsed_frac
+        # Shrinkage weight converges toward 1.0 as candle nears close,
+        # dampening early-bar projection noise without capping raw surges.
+        prior_damp = Decimal("0.15")
+        weight = elapsed_frac / (elapsed_frac + prior_damp)
+        damped_proj = weight * projected + (DEC_ONE - weight) * DEC_ONE
+        rvol_cur = max(rvol_cur_raw, damped_proj)
+
+    return max(rvol_closed, rvol_cur).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
     )
-    avg_vol = sum((c.volume for c in history), DEC_ZERO) / Decimal(
-        str(len(history))
-    )
-    if avg_vol <= DEC_ZERO:
-        return DEC_ONE
-    rvol = candles[-1].volume / avg_vol
-    return rvol.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _rvol_to_score(rvol_15m: Decimal, rvol_1h: Decimal) -> Decimal:
@@ -472,6 +527,7 @@ class BreakoutProbabilityEngine:
     def extract_features(
         self,
         data: SymbolMarketData,
+        now_ms: int | None = None,
     ) -> tuple[FeatureBreakdown, Decimal]:
         """Compute full feature breakdown and expected slippage bps."""
         sq_15m, sq_act_15m = compute_ttm_squeeze(data.klines_15m)
@@ -487,8 +543,18 @@ class BreakoutProbabilityEngine:
         atr_contraction, atr_ratio = compute_atr_contraction(data.klines_1h)
         breakout_prox = compute_breakout_proximity(data.klines_1h, atr_1h)
 
-        rvol_15m = compute_rvol(data.klines_15m, period=20)
-        rvol_1h = compute_rvol(data.klines_1h, period=20)
+        rvol_15m = compute_rvol(
+            data.klines_15m,
+            period=20,
+            interval_seconds=900,
+            now_ms=now_ms,
+        )
+        rvol_1h = compute_rvol(
+            data.klines_1h,
+            period=20,
+            interval_seconds=3600,
+            now_ms=now_ms,
+        )
         rvol_score = _rvol_to_score(rvol_15m, rvol_1h)
 
         cvd_score = compute_cvd_divergence(data.klines_1h, data.recent_trades)

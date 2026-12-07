@@ -468,3 +468,88 @@ def test_breakout_probability_engine_actionable_and_guards(
         tick_size=Decimal("0.01"),
     )
     assert s0 < e0 and len(t0) == 3
+
+
+def test_hybrid_rvol_partial_and_closed_bars() -> None:
+    """Verify hybrid RVOL handles newly opened, mid-bar, and closed candles."""
+    base_ts = 1796600000000
+    step_ms = 900_000  # 15m
+
+    def _build_series(closed_vol: Decimal, open_vol: Decimal) -> list[Candle]:
+        bars: list[Candle] = []
+        for i in range(22):
+            vol = Decimal("1000")
+            if i == 20:
+                vol = closed_vol
+            elif i == 21:
+                vol = open_vol
+            bars.append(
+                Candle(
+                    timestamp=base_ts + i * step_ms,
+                    open=Decimal("100"),
+                    high=Decimal("101"),
+                    low=Decimal("99"),
+                    close=Decimal("100.5"),
+                    volume=vol,
+                )
+            )
+        return bars
+
+    last_open_ts = base_ts + 21 * step_ms
+
+    # 1. 10s into new 15m bar (<20%): preserves strong closed bar RVOL (2.40)
+    series_quiet_open = _build_series(
+        closed_vol=Decimal("2400"), open_vol=Decimal("40")
+    )
+    rvol_10s = compute_rvol(
+        series_quiet_open,
+        period=20,
+        interval_seconds=900,
+        now_ms=last_open_ts + 10_000,
+    )
+    assert rvol_10s == Decimal("2.40")
+
+    # 2. 30s into new bar (<20%) with small burst (200): no false projection
+    series_small_burst = _build_series(
+        closed_vol=Decimal("900"), open_vol=Decimal("200")
+    )
+    rvol_30s = compute_rvol(
+        series_small_burst,
+        period=20,
+        interval_seconds=900,
+        now_ms=last_open_ts + 30_000,
+    )
+    assert rvol_30s == Decimal("0.90")
+
+    # 3. 60s into new bar (<20%) with huge raw surge (3000): instant capture
+    series_huge_open = _build_series(
+        closed_vol=Decimal("1000"), open_vol=Decimal("3000")
+    )
+    rvol_60s = compute_rvol(
+        series_huge_open,
+        period=20,
+        interval_seconds=900,
+        now_ms=last_open_ts + 60_000,
+    )
+    assert rvol_60s == Decimal("3.00")
+
+    # 4. 6m (40% >= 20%) into 15m bar with 1.2x avg (3.0x pace): damped proj
+    series_mid_pump = _build_series(
+        closed_vol=Decimal("1000"), open_vol=Decimal("1200")
+    )
+    rvol_mid = compute_rvol(
+        series_mid_pump,
+        period=20,
+        interval_seconds=900,
+        now_ms=last_open_ts + 360_000,
+    )
+    assert Decimal("2.30") <= rvol_mid <= Decimal("2.60")
+
+    # 5. Fully closed bar (now_ms >= open + duration): evaluates latest bar
+    rvol_closed = compute_rvol(
+        series_quiet_open,
+        period=20,
+        interval_seconds=900,
+        now_ms=last_open_ts + step_ms + 5_000,
+    )
+    assert rvol_closed == Decimal("0.04")
