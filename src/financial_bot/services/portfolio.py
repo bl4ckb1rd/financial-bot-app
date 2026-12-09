@@ -8,7 +8,10 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from financial_bot.config import Settings
 from financial_bot.domain.dynamic_config import DynamicConfig
-from financial_bot.domain.math import quantize_down
+from financial_bot.domain.math import (
+    calculate_ma_regime_exposure,
+    quantize_down,
+)
 from financial_bot.domain.models import (
     AllocationMode,
     AssetAllocation,
@@ -79,6 +82,8 @@ class PortfolioManagerService:
         self.allocations: list[AssetAllocation] = []
         self.latest_ranking: CoinRankingResult | None = None
         self._last_evaluation_time: float = 0.0
+        self.ma_regime_exposure: Decimal = Decimal("1.0000")
+        self._last_regime_check_time: float = 0.0
         self.is_running: bool = False
         self.starting_capital_usd: Decimal = Decimal("0.00")
         self._last_heartbeat: str = datetime.now(UTC).isoformat()
@@ -215,6 +220,43 @@ class PortfolioManagerService:
         else:
             await self._record_equity_snapshot()
 
+    async def get_ma_regime_exposure(self, force: bool = False) -> Decimal:
+        """Return Grok 50/150/200 daily MA exposure factor (0, 1/3, 2/3, 1)."""
+        if not self.settings.GRID_MA_REGIME_ENABLED:
+            self.ma_regime_exposure = Decimal("1.0000")
+            return self.ma_regime_exposure
+
+        now = time.time()
+        cache_ttl = self.settings.COIN_EVALUATION_INTERVAL_MINUTES * 60
+        if (
+            not force
+            and self._last_regime_check_time > 0.0
+            and (now - self._last_regime_check_time) < cache_ttl
+        ):
+            return self.ma_regime_exposure
+
+        if not hasattr(self.exchange, "fetch_daily_closes"):
+            self.ma_regime_exposure = Decimal("1.0000")
+            return self.ma_regime_exposure
+
+        try:
+            closes = await self.exchange.fetch_daily_closes(
+                symbol=self.settings.GRID_MA_REGIME_SYMBOL,
+                limit=205,
+            )
+            if isinstance(closes, list):
+                self.ma_regime_exposure = calculate_ma_regime_exposure(closes)
+            else:
+                self.ma_regime_exposure = Decimal("1.0000")
+            self._last_regime_check_time = now
+        except Exception as exc:
+            logger.warning(
+                "MA regime check failed (%s); keeping exposure=%s",
+                exc,
+                self.ma_regime_exposure,
+            )
+        return self.ma_regime_exposure
+
     async def rebalance_and_evaluate(self, force: bool = False) -> None:
         """Re-evaluate candidate coins and update capital allocations."""
         total_equity = await self.get_total_equity()
@@ -226,6 +268,25 @@ class PortfolioManagerService:
         ):
             usable_capital = min(
                 total_equity, self.dynamic_config.max_capital_usd
+            )
+
+        if (
+            self.settings.GRID_MA_REGIME_ENABLED
+            and self.mode != AllocationMode.MANUAL
+        ):
+            exposure = await self.get_ma_regime_exposure(force=force)
+            if exposure < Decimal("1.0000"):
+                logger.info(
+                    "MA regime scaling (%s): exposure=%s, capital $%s -> $%s",
+                    self.settings.GRID_MA_REGIME_SYMBOL,
+                    exposure,
+                    usable_capital,
+                    (usable_capital * exposure).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    ),
+                )
+            usable_capital = (usable_capital * exposure).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
             )
 
         candidate_symbols = list(self.dynamic_config.custom_symbols)
@@ -257,6 +318,27 @@ class PortfolioManagerService:
 
     async def _deploy_strategies_from_allocations(self) -> None:
         """Deploy or update grid strategies according to allocations."""
+        desired_active = {
+            alloc.symbol
+            for alloc in self.allocations
+            if alloc.is_active and alloc.allocated_usd > Decimal("0.0")
+        }
+        for sym in list(self.active_strategies.keys()):
+            if sym not in desired_active:
+                strat = self.active_strategies.pop(sym)
+                logger.info(
+                    "Stopping deactivated grid strategy for %s",
+                    sym,
+                )
+                try:
+                    await strat.stop()
+                except Exception as exc:
+                    logger.error(
+                        "Error stopping deactivated grid for %s: %s",
+                        sym,
+                        exc,
+                    )
+
         for alloc in self.allocations:
             if alloc.is_active and alloc.allocated_usd > Decimal("0.0"):
                 if alloc.symbol not in self.active_strategies:

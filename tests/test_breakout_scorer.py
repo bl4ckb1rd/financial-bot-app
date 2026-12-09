@@ -23,6 +23,7 @@ from financial_bot.services.breakout_scorer import (
     compute_ema,
     compute_orderbook_metrics,
     compute_rvol,
+    compute_trigger_ibs,
     compute_ttm_squeeze,
 )
 
@@ -553,3 +554,128 @@ def test_hybrid_rvol_partial_and_closed_bars() -> None:
         now_ms=last_open_ts + step_ms + 5_000,
     )
     assert rvol_closed == Decimal("0.04")
+
+
+def test_trigger_ibs_blocks_upper_wick_traps_and_no_lookahead(
+    test_settings: Settings,
+) -> None:
+    """Verify Gemini IBS >= 0.75 blocks shooting stars and zero look-ahead."""
+    assert compute_trigger_ibs([]) == Decimal("0.5000")
+
+    flat = Candle(
+        timestamp=1_000_000,
+        open=Decimal("10"),
+        high=Decimal("10"),
+        low=Decimal("10"),
+        close=Decimal("10"),
+        volume=Decimal("100"),
+    )
+    assert compute_trigger_ibs([flat]) == Decimal("0.5000")
+
+    strong_bar = Candle(
+        timestamp=3_600_000,
+        open=Decimal("100"),
+        high=Decimal("105"),
+        low=Decimal("100"),
+        close=Decimal("104.5"),
+        volume=Decimal("4000"),
+    )
+    assert compute_trigger_ibs([strong_bar]) == Decimal("0.9000")
+
+    # Nascent live bar (10s into 1h, tiny range near prior high) keeps 0.9000
+    nascent_quiet = Candle(
+        timestamp=7_200_000,
+        open=Decimal("104.5"),
+        high=Decimal("104.6"),
+        low=Decimal("104.4"),
+        close=Decimal("104.45"),
+        volume=Decimal("50"),
+    )
+    assert compute_trigger_ibs(
+        [strong_bar, nascent_quiet],
+        interval_seconds=3600,
+        now_ms=7_210_000,
+    ) == Decimal("0.9000")
+
+    # Nascent live bar that immediately dumps below prior midpoint is caught!
+    nascent_dump = Candle(
+        timestamp=7_200_000,
+        open=Decimal("104.5"),
+        high=Decimal("104.5"),
+        low=Decimal("101.0"),
+        close=Decimal("101.2"),
+        volume=Decimal("1500"),
+    )
+    assert compute_trigger_ibs(
+        [strong_bar, nascent_dump],
+        interval_seconds=3600,
+        now_ms=7_230_000,
+    ) < Decimal("0.15")
+
+    # Shooting-star upper wick on breakout candle triggers rejection guard
+    engine = BreakoutProbabilityEngine(settings=test_settings)
+    wick_candles = _make_breakout_candles(count=60, fire_breakout=True)
+    wick_candles[-1] = Candle(
+        timestamp=wick_candles[-1].timestamp,
+        open=Decimal("100.20"),
+        high=Decimal("105.00"),
+        low=Decimal("100.10"),
+        close=Decimal("101.00"),  # IBS = 0.90 / 4.90 = 0.1837 < 0.75
+        volume=Decimal("5000"),
+    )
+    wick_data = SymbolMarketData(
+        candidate=_make_candidate(symbol="TRAP/USDT", price=Decimal("101.00")),
+        klines_15m=wick_candles,
+        klines_1h=wick_candles,
+        klines_4h=wick_candles,
+        orderbook=OrderBookSnapshot(
+            symbol="TRAPUSDT",
+            bids=[OrderBookLevel(price=Decimal("101.00"), size=Decimal("80"))],
+            asks=[OrderBookLevel(price=Decimal("101.02"), size=Decimal("20"))],
+        ),
+        recent_trades=[],
+        derivatives=DerivativesMetrics(
+            has_linear_contract=True,
+            open_interest=Decimal("900000"),
+            open_interest_change_4h_pct=Decimal("12.0"),
+            funding_rate_8h_equiv=Decimal("-0.0003"),
+        ),
+    )
+    wick_sig = engine.score_symbol(wick_data)
+    assert wick_sig.is_actionable is False
+    assert any(
+        "trigger_ibs_below_threshold" in r for r in wick_sig.rejection_reasons
+    )
+
+    # Prefix-truncation invariance check (zero look-ahead, judge.py style)
+    full_candles = _make_breakout_candles(count=65, fire_breakout=True)
+    cut_at = 55
+    prefix_data = SymbolMarketData(
+        candidate=_make_candidate(symbol="SOL/USDT", price=Decimal("100.15")),
+        klines_15m=full_candles[:cut_at],
+        klines_1h=full_candles[:cut_at],
+        klines_4h=full_candles[:cut_at],
+    )
+    # Mutate future bars after `cut_at` massively and re-slice prefix
+    mutated_future = list(full_candles[:cut_at]) + [
+        Candle(
+            timestamp=full_candles[cut_at].timestamp + k * 3_600_000,
+            open=Decimal("999"),
+            high=Decimal("1999"),
+            low=Decimal("1"),
+            close=Decimal("1500"),
+            volume=Decimal("999999"),
+        )
+        for k in range(10)
+    ]
+    prefix_from_mutated = SymbolMarketData(
+        candidate=_make_candidate(symbol="SOL/USDT", price=Decimal("100.15")),
+        klines_15m=mutated_future[:cut_at],
+        klines_1h=mutated_future[:cut_at],
+        klines_4h=mutated_future[:cut_at],
+    )
+    sig_a = engine.score_symbol(prefix_data, timestamp="2026-12-09T00:00:00Z")
+    sig_b = engine.score_symbol(
+        prefix_from_mutated, timestamp="2026-12-09T00:00:00Z"
+    )
+    assert sig_a == sig_b

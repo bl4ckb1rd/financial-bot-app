@@ -753,3 +753,32 @@ class ExchangeService:
                 "price_change_24h_pct": Decimal("0.00"),
                 "volatility_24h_pct": Decimal("0.00"),
             }
+
+    async def fetch_daily_closes(
+        self, symbol: str = "BTC/USDT", limit: int = 205
+    ) -> list[Decimal]:
+        """Fetch daily closes ordered oldest -> newest for MA regime."""
+        client = self._get_client()
+        try:
+            raw = await client.fetch_ohlcv(symbol, timeframe="1d", limit=limit)
+            if not isinstance(raw, list):
+                return []
+            ordered = sorted(
+                (
+                    row
+                    for row in raw
+                    if isinstance(row, (list, tuple)) and len(row) >= 5
+                ),
+                key=lambda r: int(r[0]),
+            )
+            closes: list[Decimal] = []
+            for row in ordered:
+                val = Decimal(str(row[4]))
+                if val > Decimal("0"):
+                    closes.append(val)
+            return closes
+        except Exception as exc:
+            logger.warning(
+                "Could not fetch daily closes for %s: %s", symbol, exc
+            )
+            return []

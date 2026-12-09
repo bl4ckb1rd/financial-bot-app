@@ -520,3 +520,27 @@ async def test_fetch_balances_bybit_10005_fallback(
     assert balances["BTC"].free == Decimal("0.1")
     assert balances["BTC"].total == Decimal("0.2")
     assert balances["BTC"].used == Decimal("0.1")
+
+
+@pytest.mark.asyncio
+async def test_fetch_daily_closes_sorting_and_error_fallback(
+    test_settings: Settings,
+) -> None:
+    """Verify fetch_daily_closes sorts chronologically and handles errors."""
+    mock_client = AsyncMock()
+    mock_client.fetch_ohlcv.return_value = [
+        [1700086400000, 100.0, 105.0, 99.0, 104.5, 500.0],
+        [1700000000000, 98.0, 101.0, 97.0, 100.0, 450.0],
+        [1700172800000, 104.5, 106.0, 102.0, 0.0, 10.0],
+    ]
+    svc = ExchangeService(settings=test_settings, client=mock_client)
+    closes = await svc.fetch_daily_closes("BTC/USDT", limit=5)
+    assert closes == [Decimal("100.0"), Decimal("104.5")]
+
+    # Non-list payload returns []
+    mock_client.fetch_ohlcv.return_value = None
+    assert await svc.fetch_daily_closes("BTC/USDT") == []
+
+    # Exception returns [] cleanly
+    mock_client.fetch_ohlcv.side_effect = RuntimeError("exchange down")
+    assert await svc.fetch_daily_closes("BTC/USDT") == []

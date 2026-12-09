@@ -386,6 +386,7 @@ def run_portfolio_simulation(
     samples: list[SamplePoint],
     calibrator: PlattCalibrator,
     threshold: Decimal,
+    min_trigger_ibs: Decimal = Decimal("0.75"),
     starting_capital: Decimal = Decimal("1000.00"),
     max_concurrent: int = 3,
     cooldown_hours: int = 4,
@@ -412,7 +413,11 @@ def run_portfolio_simulation(
             continue
 
         prob = calibrator.predict(smp.raw_score)
-        if prob < threshold or smp.rvol_1h < Decimal("1.80"):
+        if (
+            prob < threshold
+            or smp.rvol_1h < Decimal("1.80")
+            or smp.signal.feature_breakdown.ibs_1h < min_trigger_ibs
+        ):
             continue
 
         notional = min(

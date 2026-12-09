@@ -9,6 +9,7 @@ from financial_bot.domain.math import (
     FinancialMathError,
     calculate_dynamic_grid_bounds,
     calculate_grid_levels,
+    calculate_ma_regime_exposure,
     calculate_pnl,
     compute_asset_allocations,
     quantize_down,
@@ -456,3 +457,45 @@ def test_compute_asset_allocations_below_min_slice() -> None:
     )
     assert res["LTC/USDT"] == Decimal("0.00")
     assert res["BTC/USDT"] == Decimal("0.00")
+
+
+def test_calculate_ma_regime_exposure() -> None:
+    """Verify Grok 50/150/200 MA tranche exposure calculation."""
+    # Fail-open defaults when insufficient bars or empty windows
+    assert calculate_ma_regime_exposure([]) == Decimal("1.0000")
+    assert calculate_ma_regime_exposure([Decimal("100")] * 199) == Decimal(
+        "1.0000"
+    )
+    assert calculate_ma_regime_exposure(
+        [Decimal("100")] * 200, windows=()
+    ) == Decimal("1.0000")
+    assert calculate_ma_regime_exposure(
+        [Decimal("100")] * 200, windows=(0, -5)
+    ) == Decimal("1.0000")
+
+    # 3/3 tranches active (steady uptrend: latest close above 50, 150, 200 SMA)
+    uptrend = [Decimal(str(100 + i)) for i in range(205)]
+    assert calculate_ma_regime_exposure(uptrend) == Decimal("1.0000")
+
+    # 0/3 tranches active (steady downtrend: latest close below all 3 SMAs)
+    downtrend = [Decimal(str(500 - i)) for i in range(205)]
+    assert calculate_ma_regime_exposure(downtrend) == Decimal("0.0000")
+
+    # 1/3 tranches active (above 50 SMA only, below 150 and 200 SMA)
+    one_tranche = (
+        [Decimal("300")] * 100
+        + [Decimal("200")] * 55
+        + [Decimal("100")] * 49
+        + [Decimal("120")]
+    )
+    assert calculate_ma_regime_exposure(one_tranche) == Decimal("0.3333")
+
+    # 2/3 tranches active (above 50 and 150 SMA, below 200 SMA)
+    two_tranches = (
+        [Decimal("600")] * 55 + [Decimal("100")] * 149 + [Decimal("180")]
+    )
+    assert calculate_ma_regime_exposure(two_tranches) == Decimal("0.6667")
+
+    # Zero/negative close guards to 0%
+    zero_close = [Decimal("100")] * 199 + [Decimal("0")]
+    assert calculate_ma_regime_exposure(zero_close) == Decimal("0.0000")

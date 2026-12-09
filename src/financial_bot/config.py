@@ -115,6 +115,18 @@ class Settings(BaseSettings):
         default=Decimal("0.72"),
         description="Minimum calibrated breakout probability to enter",
     )
+    BREAKOUT_MIN_TRIGGER_IBS: Decimal = Field(
+        default=Decimal("0.75"),
+        description="Minimum trigger-candle IBS (close-low)/(high-low)",
+    )
+    GRID_MA_REGIME_ENABLED: bool = Field(
+        default=True,
+        description="Scale spot grid capital by 50/150/200 daily MA regime",
+    )
+    GRID_MA_REGIME_SYMBOL: str = Field(
+        default="BTC/USDT",
+        description="Benchmark pair used for 50/150/200 daily MA regime",
+    )
     BREAKOUT_CAPITAL_ALLOCATION_USD: Decimal = Field(
         default=Decimal("100.00"),
         description="Dedicated capital budget for altcoin breakout trades",

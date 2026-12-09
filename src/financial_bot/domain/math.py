@@ -268,3 +268,37 @@ def compute_asset_allocations(
                         remaining -= slice_usd
 
     return allocations
+
+
+def calculate_ma_regime_exposure(
+    closes: list[Decimal],
+    windows: tuple[int, ...] = (50, 150, 200),
+) -> Decimal:
+    """Compute Grok's 3-MA exposure multiplier (0.0000 to 1.0000).
+
+    Splits capital exposure into `len(windows)` equal tranches; each tranche is
+    deployed while the latest daily close exceeds that window's simple moving
+    average. Returns Decimal("1.0000") fail-open when historical bars are fewer
+    than `max(windows)` or `windows` is empty.
+    """
+    if not windows:
+        return Decimal("1.0000")
+    valid_windows = tuple(w for w in windows if w > 0)
+    if not valid_windows:
+        return Decimal("1.0000")
+    max_window = max(valid_windows)
+    if len(closes) < max_window:
+        return Decimal("1.0000")
+
+    current_close = closes[-1]
+    if current_close <= Decimal("0"):
+        return Decimal("0.0000")
+
+    active_slices = 0
+    for window in valid_windows:
+        sma = sum(closes[-window:], Decimal("0")) / Decimal(str(window))
+        if current_close > sma:
+            active_slices += 1
+
+    fraction = Decimal(str(active_slices)) / Decimal(str(len(valid_windows)))
+    return fraction.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)

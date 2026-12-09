@@ -139,6 +139,8 @@ class FeatureBreakdown(BaseModel):
     )
     rvol_15m: Decimal = Field(default=Decimal("0"))
     rvol_1h: Decimal = Field(default=Decimal("0"))
+    ibs_15m: Decimal = Field(default=Decimal("0.5000"))
+    ibs_1h: Decimal = Field(default=Decimal("0.5000"))
     atr_1h: Decimal = Field(default=Decimal("0"))
     atr_ratio: Decimal = Field(default=Decimal("1"))
     squeeze_active_15m: bool = False

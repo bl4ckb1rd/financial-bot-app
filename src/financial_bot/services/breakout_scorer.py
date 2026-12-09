@@ -277,6 +277,59 @@ def compute_rvol(
     )
 
 
+def compute_trigger_ibs(
+    candles: list[Candle],
+    interval_seconds: int | None = None,
+    now_ms: int | None = None,
+    min_elapsed_fraction: Decimal = Decimal("0.20"),
+) -> Decimal:
+    """Compute Internal Bar Strength (close - low) / (high - low) in [0, 1].
+
+    Blocks upper-wick bull traps (shooting stars) by measuring how close to
+    the bar high the trigger candle closed. When a new live bar has elapsed
+    less than `min_elapsed_fraction` and has neither formed half the prior
+    range nor dropped into the prior lower half, evaluates `candles[-2]` to
+    avoid 1-tick rollover noise.
+    """
+    if not candles:
+        return Decimal("0.5000")
+
+    def _bar_ibs(bar: Candle) -> Decimal:
+        rng = bar.high - bar.low
+        if rng <= DEC_ZERO:
+            return Decimal("0.5000")
+        return _clamp01((bar.close - bar.low) / rng)
+
+    if (
+        len(candles) >= 2
+        and interval_seconds is not None
+        and interval_seconds > 0
+    ):
+        ref_ms = (
+            now_ms
+            if now_ms is not None
+            else int(datetime.now(UTC).timestamp() * 1000)
+        )
+        duration_ms = interval_seconds * 1000
+        elapsed_ms = ref_ms - candles[-1].timestamp
+        if 0 <= elapsed_ms < duration_ms:
+            elapsed_frac = Decimal(str(elapsed_ms)) / Decimal(str(duration_ms))
+            if elapsed_frac < min_elapsed_fraction:
+                cur = candles[-1]
+                prev = candles[-2]
+                cur_rng = cur.high - cur.low
+                prev_rng = prev.high - prev.low
+                prev_mid = (prev.high + prev.low) / Decimal("2")
+                meaningful_move = (
+                    prev_rng > DEC_ZERO
+                    and cur_rng >= Decimal("0.50") * prev_rng
+                ) or cur.close < prev_mid
+                if not meaningful_move:
+                    return _bar_ibs(prev)
+
+    return _bar_ibs(candles[-1])
+
+
 def _rvol_to_score(rvol_15m: Decimal, rvol_1h: Decimal) -> Decimal:
     """Map 15m and 1h RVOL into a smooth log-saturated score in [0, 1]."""
     peak_rvol = max(rvol_15m, rvol_1h)
@@ -556,6 +609,16 @@ class BreakoutProbabilityEngine:
             now_ms=now_ms,
         )
         rvol_score = _rvol_to_score(rvol_15m, rvol_1h)
+        ibs_15m = compute_trigger_ibs(
+            data.klines_15m,
+            interval_seconds=900,
+            now_ms=now_ms,
+        )
+        ibs_1h = compute_trigger_ibs(
+            data.klines_1h,
+            interval_seconds=3600,
+            now_ms=now_ms,
+        )
 
         cvd_score = compute_cvd_divergence(data.klines_1h, data.recent_trades)
         obi_score, slippage_bps = compute_orderbook_metrics(
@@ -575,6 +638,8 @@ class BreakoutProbabilityEngine:
             funding_squeeze_score=fund_score,
             rvol_15m=rvol_15m,
             rvol_1h=rvol_1h,
+            ibs_15m=ibs_15m,
+            ibs_1h=ibs_1h,
             atr_1h=atr_1h,
             atr_ratio=atr_ratio,
             squeeze_active_15m=sq_act_15m,
@@ -700,6 +765,11 @@ class BreakoutProbabilityEngine:
             "1.80"
         ) and breakdown.rvol_1h < Decimal("2.00"):
             rejections.append("insufficient_rvol_confirmation")
+        min_ibs = self.settings.BREAKOUT_MIN_TRIGGER_IBS
+        if breakdown.ibs_1h < min_ibs:
+            rejections.append(
+                f"trigger_ibs_below_threshold({breakdown.ibs_1h}<{min_ibs})"
+            )
         if cand.spread_bps > self.settings.BREAKOUT_MAX_SPREAD_BPS:
             rejections.append(f"spread_too_wide({cand.spread_bps}bps)")
         if slippage_bps > self.settings.BREAKOUT_MAX_SLIPPAGE_BPS:

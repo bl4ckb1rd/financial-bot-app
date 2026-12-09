@@ -813,3 +813,88 @@ async def test_portfolio_start_test_mode(
         portfolio.dynamic_config.max_capital_usd == state.starting_capital_usd
     )
     assert mock_evaluator.evaluate_assets.called
+
+
+@pytest.mark.asyncio
+async def test_portfolio_ma_regime_exposure_scaling_and_deactivation(
+    test_settings: Settings,
+    mock_exchange: ExchangeService,
+    mock_evaluator: AssetEvaluatorService,
+    sentiment_service: SentimentService,
+) -> None:
+    """Verify Grok 50/150/200 MA scaling reduces budget and stops at 0%."""
+    # Start in full bull regime (3/3 MAs -> 100% of $90 = $90)
+    bull_closes = [Decimal(str(100 + i)) for i in range(205)]
+    mock_exchange.fetch_daily_closes = AsyncMock(  # type: ignore[method-assign]
+        return_value=bull_closes
+    )
+    cfg = test_settings.model_copy(
+        update={
+            "GRID_MA_REGIME_ENABLED": True,
+            "GRID_MA_REGIME_SYMBOL": "BTC/USDT",
+        }
+    )
+    portfolio = PortfolioManagerService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        evaluator=mock_evaluator,
+        storage=None,
+    )
+    portfolio.dynamic_config.max_capital_usd = Decimal("90.00")
+    await portfolio.start()
+    assert portfolio.ma_regime_exposure == Decimal("1.0000")
+    assert "LTC/USDT" in portfolio.active_strategies
+
+    # Cached call without force returns cached 1.0000 without hitting exchange
+    assert await portfolio.get_ma_regime_exposure(force=False) == Decimal(
+        "1.0000"
+    )
+    assert mock_exchange.fetch_daily_closes.await_count == 1
+
+    # Partial regime (1/3 MAs -> 0.3333 * $90.00 = $30.00 passed to evaluator)
+    one_ma_closes = (
+        [Decimal("300")] * 100
+        + [Decimal("200")] * 55
+        + [Decimal("100")] * 49
+        + [Decimal("120")]
+    )
+    mock_exchange.fetch_daily_closes = AsyncMock(  # type: ignore[method-assign]
+        return_value=one_ma_closes
+    )
+    await portfolio.rebalance_and_evaluate(force=True)
+    assert portfolio.ma_regime_exposure == Decimal("0.3333")
+    eval_call = cast(AsyncMock, mock_evaluator.evaluate_assets).call_args
+    assert eval_call is not None
+    assert eval_call.kwargs["total_equity"] == Decimal("30.00")
+
+    # Full bear regime (0/3 MAs -> $0.00 capital -> deactivates and stops grid)
+    bear_closes = [Decimal(str(500 - i)) for i in range(205)]
+    mock_exchange.fetch_daily_closes = AsyncMock(  # type: ignore[method-assign]
+        return_value=bear_closes
+    )
+    mock_evaluator.evaluate_assets = AsyncMock(  # type: ignore[method-assign]
+        return_value=CoinRankingResult(
+            timestamp="2026-12-09T12:00:00Z",
+            mode=AllocationMode.HYBRID,
+            rankings=[],
+            active_allocations=[
+                AssetAllocation(
+                    symbol="LTC/USDT",
+                    allocated_usd=Decimal("0.00"),
+                    is_active=False,
+                )
+            ],
+        )
+    )
+    await portfolio.rebalance_and_evaluate(force=True)
+    assert portfolio.ma_regime_exposure == Decimal("0.0000")
+    assert len(portfolio.active_strategies) == 0
+
+    # Disabled flag bypasses MA check and returns 1.0000
+    portfolio.settings = cfg.model_copy(
+        update={"GRID_MA_REGIME_ENABLED": False}
+    )
+    assert await portfolio.get_ma_regime_exposure(force=True) == Decimal(
+        "1.0000"
+    )
