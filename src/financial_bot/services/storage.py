@@ -519,11 +519,17 @@ class StorageService:
             cursor.execute("DELETE FROM orders WHERE id = ?", (order_id,))
             conn.commit()
 
-    def clear_active_orders(self) -> None:
-        """Clear all active orders."""
+    def clear_active_orders(self, symbol: str | None = None) -> None:
+        """Clear active orders, optionally scoped to a single symbol."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM orders")
+            if symbol is not None:
+                cursor.execute(
+                    "DELETE FROM orders WHERE symbol = ?",
+                    (symbol,),
+                )
+            else:
+                cursor.execute("DELETE FROM orders")
             conn.commit()
 
     def load_active_orders(

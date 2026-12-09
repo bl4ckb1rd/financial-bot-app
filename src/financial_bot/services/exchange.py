@@ -630,6 +630,53 @@ class ExchangeService:
                 f"Failed to fetch open orders: {exc}"
             ) from exc
 
+    async def fetch_order(self, order_id: str, symbol: str) -> Order | None:
+        """Fetch a single order's latest state from the exchange."""
+        if self._dry_run:
+            return self._paper_orders.get(order_id)
+
+        client = self._get_client()
+        try:
+            raw = await client.fetch_order(order_id, symbol)
+            status_str = str(raw.get("status", "open")).lower()
+            status_map = {
+                "open": OrderStatus.OPEN,
+                "closed": OrderStatus.CLOSED,
+                "canceled": OrderStatus.CANCELED,
+                "cancelled": OrderStatus.CANCELED,
+                "rejected": OrderStatus.CANCELED,
+                "expired": OrderStatus.CANCELED,
+            }
+            status = status_map.get(status_str, OrderStatus.OPEN)
+            avg_or_price = raw.get("average") or raw.get("price") or "0.0"
+            fee_obj = raw.get("fee")
+            fee_cost = (
+                Decimal(str(fee_obj.get("cost", "0.0")))
+                if isinstance(fee_obj, dict) and fee_obj.get("cost")
+                else Decimal("0.0")
+            )
+            return Order(
+                id=str(raw["id"]),
+                symbol=str(raw.get("symbol") or symbol),
+                side=OrderSide(raw["side"]),
+                order_type=OrderType(raw["type"]),
+                price=Decimal(str(avg_or_price)),
+                amount=Decimal(str(raw["amount"])),
+                status=status,
+                filled=Decimal(str(raw.get("filled") or "0.0")),
+                remaining=Decimal(str(raw.get("remaining") or raw["amount"])),
+                cost=Decimal(str(raw.get("cost") or "0.0")),
+                fee=fee_cost,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not fetch order %s for %s: %s",
+                order_id,
+                symbol,
+                exc,
+            )
+            return None
+
     def match_paper_orders(
         self, current_price: Decimal, symbol: str | None = None
     ) -> list[Order]:
