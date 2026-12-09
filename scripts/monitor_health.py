@@ -76,12 +76,19 @@ def run_diagnostics() -> int:
         issues.append("Bot is NOT running (is_running=False).")
 
     is_risk_guard_active = risk_level == "HIGH" and sentiment == "BEARISH"
+    ma_exposure = float(state.get("ma_regime_exposure", "1.0"))
+    is_ma_regime_paused = ma_exposure <= 0.0
 
     if is_running and orders_count == 0:
         if is_risk_guard_active:
             print(
                 "[NOTICE] Open orders count is 0 because Risk Guard is "
                 "active (BEARISH / HIGH RISK)."
+            )
+        elif is_ma_regime_paused:
+            print(
+                "[NOTICE] Open orders count is 0 because 3-MA Regime Guard "
+                "is at 0% exposure (benchmark below 50/150/200 daily MAs)."
             )
         else:
             issues.append(

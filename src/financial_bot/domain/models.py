@@ -201,6 +201,9 @@ class BotState(BaseModel):
     last_heartbeat: str
     active_symbols: list[str] = Field(default_factory=list)
     allocations: list[AssetAllocation] = Field(default_factory=list)
+    ma_regime_exposure: Decimal = Field(
+        default_factory=lambda: Decimal("1.0000")
+    )
 
 
 class TradeRecord(BaseModel):

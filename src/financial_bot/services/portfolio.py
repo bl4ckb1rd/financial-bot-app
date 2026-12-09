@@ -495,6 +495,7 @@ class PortfolioManagerService:
             last_heartbeat=self._last_heartbeat,
             active_symbols=active_symbols,
             allocations=self.allocations,
+            ma_regime_exposure=self.ma_regime_exposure,
         )
 
     async def reset_history(self) -> BotState:
