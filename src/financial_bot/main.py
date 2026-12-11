@@ -17,6 +17,7 @@ from financial_bot.dependencies import (
 )
 from financial_bot.services.breakout_manager import BreakoutTradeManager
 from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
+from financial_bot.services.catalyst_analyzer import CatalystAnalyzerService
 from financial_bot.services.evaluator import AssetEvaluatorService
 from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.market_scanner import BybitMarketScanner
@@ -121,6 +122,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     scanner_svc = BybitMarketScanner(settings=settings)
     scorer_svc = BreakoutProbabilityEngine(settings=settings)
+    catalyst_svc = CatalystAnalyzerService(
+        settings=settings,
+        storage=storage_svc,
+    )
     breakout_mgr = BreakoutTradeManager(
         settings=settings,
         exchange=exchange_svc,
@@ -128,6 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         scorer=scorer_svc,
         sentiment_service=sentiment_svc,
         storage=storage_svc,
+        catalyst_analyzer=catalyst_svc,
     )
     setup_dependencies(
         settings=settings,
@@ -140,6 +146,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         market_scanner=scanner_svc,
         breakout_scorer=scorer_svc,
         breakout_manager=breakout_mgr,
+        catalyst_analyzer=catalyst_svc,
     )
 
     logger.info(
@@ -184,6 +191,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             tick_task, sentiment_task, breakout_task, return_exceptions=True
         )
         await portfolio_svc.pause_for_shutdown()
+        await catalyst_svc.close()
         await scanner_svc.close()
         await exchange_svc.close()
         logger.info("Trading bot shutdown completed.")

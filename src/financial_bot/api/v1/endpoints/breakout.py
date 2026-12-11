@@ -6,15 +6,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from financial_bot.dependencies import get_breakout_manager
+from financial_bot.dependencies import (
+    get_breakout_manager,
+    get_catalyst_analyzer,
+)
 from financial_bot.domain.breakout import (
     BreakoutExecutionEvent,
     BreakoutPosition,
     BreakoutScanSummary,
     BreakoutSignal,
     BreakoutStatusResponse,
+    CatalystAssessment,
 )
 from financial_bot.services.breakout_manager import BreakoutTradeManager
+from financial_bot.services.catalyst_analyzer import CatalystAnalyzerService
 
 router = APIRouter(prefix="/breakout", tags=["Altcoin Breakout Scanner"])
 
@@ -93,6 +98,21 @@ async def tick_breakout_positions(
     """Evaluate active breakout positions for TP tiers and trailing stops."""
     overrides = payload.price_overrides if payload is not None else None
     return await manager.tick_positions(price_overrides=overrides)
+
+
+@router.get(
+    "/catalyst/{symbol:path}",
+    response_model=CatalystAssessment,
+)
+async def inspect_symbol_catalyst(
+    symbol: str,
+    analyzer: Annotated[
+        CatalystAnalyzerService, Depends(get_catalyst_analyzer)
+    ],
+    refresh: bool = False,
+) -> CatalystAssessment:
+    """Run on-demand Stage-2 social, news, announcement & TVL analysis."""
+    return await analyzer.evaluate_symbol(symbol=symbol, force=refresh)
 
 
 @router.post(

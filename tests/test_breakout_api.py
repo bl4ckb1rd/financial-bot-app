@@ -14,12 +14,15 @@ from financial_bot.config import Settings
 from financial_bot.dependencies import setup_dependencies
 from financial_bot.domain.breakout import (
     BreakoutSignal,
+    CatalystAssessment,
+    CatalystVerdict,
     FeatureBreakdown,
     TakeProfitTier,
 )
 from financial_bot.main import _breakout_worker, app
 from financial_bot.services.breakout_manager import BreakoutTradeManager
 from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
+from financial_bot.services.catalyst_analyzer import CatalystAnalyzerService
 from financial_bot.services.evaluator import AssetEvaluatorService
 from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.market_scanner import BybitMarketScanner
@@ -140,6 +143,18 @@ def setup_breakout_test_app(test_settings: Settings, tmp_path: Path) -> None:
         _sample_signal("SOL/USDT", actionable=True),
         _sample_signal("XRP/USDT", actionable=False),
     ]
+    catalyst = CatalystAnalyzerService(settings=cfg)
+    catalyst.evaluate_symbol = AsyncMock(  # type: ignore[method-assign]
+        return_value=CatalystAssessment(
+            symbol="SOL/USDT",
+            verdict=CatalystVerdict.BOOST,
+            catalyst_score=Decimal("0.75"),
+            probability_adjustment=Decimal("0.0900"),
+            is_trending_coingecko=True,
+            trending_rank=2,
+            reasoning="Firedancer mainnet milestone + DeFi TVL growth",
+        )
+    )
     breakout_mgr = BreakoutTradeManager(
         settings=cfg,
         exchange=exchange,
@@ -147,6 +162,7 @@ def setup_breakout_test_app(test_settings: Settings, tmp_path: Path) -> None:
         scorer=scorer,
         sentiment_service=sentiment,
         storage=storage,
+        catalyst_analyzer=catalyst,
     )
     setup_dependencies(
         settings=cfg,
@@ -159,6 +175,7 @@ def setup_breakout_test_app(test_settings: Settings, tmp_path: Path) -> None:
         market_scanner=scanner,
         breakout_scorer=scorer,
         breakout_manager=breakout_mgr,
+        catalyst_analyzer=catalyst,
     )
 
 
@@ -219,6 +236,14 @@ async def test_breakout_api_end_to_end_flow(
     )
     assert missing_resp.status_code == 404
 
+    # On-demand Stage-2 catalyst inspection endpoint
+    cat_resp = await api_client.get(
+        "/api/v1/breakout/catalyst/SOL/USDT?refresh=true"
+    )
+    assert cat_resp.status_code == 200
+    assert cat_resp.json()["verdict"] == "boost"
+    assert cat_resp.json()["is_trending_coingecko"] is True
+
 
 @pytest.mark.asyncio
 async def test_breakout_worker_and_dependency_lazy_init() -> None:
@@ -244,7 +269,9 @@ async def test_breakout_worker_and_dependency_lazy_init() -> None:
     # Lazy dependency initialization
     dependencies._market_scanner = None
     dependencies._breakout_scorer = None
+    dependencies._catalyst_analyzer = None
     dependencies._breakout_manager = None
     assert dependencies.get_market_scanner() is not None
     assert dependencies.get_breakout_scorer() is not None
+    assert dependencies.get_catalyst_analyzer() is not None
     assert dependencies.get_breakout_manager() is not None

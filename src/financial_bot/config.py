@@ -119,6 +119,22 @@ class Settings(BaseSettings):
         default=Decimal("0.75"),
         description="Minimum trigger-candle IBS (close-low)/(high-low)",
     )
+    BREAKOUT_CATALYST_ENABLED: bool = Field(
+        default=True,
+        description="Enable Stage-2 social, news, and on-chain catalyst gate",
+    )
+    BREAKOUT_STAGE1_MIN_PROBABILITY: Decimal = Field(
+        default=Decimal("0.55"),
+        description="Stage-1 math probability floor to trigger Stage-2 check",
+    )
+    BREAKOUT_MAX_CATALYST_BOOST: Decimal = Field(
+        default=Decimal("0.12"),
+        description="Max positive probability boost from Stage-2 catalyst",
+    )
+    BREAKOUT_REQUIRE_CATALYST_IN_BEAR: bool = Field(
+        default=True,
+        description="Require catalyst verdict=boost when BTC 3-MA regime=0%",
+    )
     GRID_MA_REGIME_ENABLED: bool = Field(
         default=True,
         description="Scale spot grid capital by 50/150/200 daily MA regime",

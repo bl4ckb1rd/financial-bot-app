@@ -3,6 +3,7 @@
 from financial_bot.config import Settings, get_settings
 from financial_bot.services.breakout_manager import BreakoutTradeManager
 from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
+from financial_bot.services.catalyst_analyzer import CatalystAnalyzerService
 from financial_bot.services.evaluator import AssetEvaluatorService
 from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.market_scanner import BybitMarketScanner
@@ -20,6 +21,7 @@ _evaluator_service: AssetEvaluatorService | None = None
 _portfolio_service: PortfolioManagerService | None = None
 _market_scanner: BybitMarketScanner | None = None
 _breakout_scorer: BreakoutProbabilityEngine | None = None
+_catalyst_analyzer: CatalystAnalyzerService | None = None
 _breakout_manager: BreakoutTradeManager | None = None
 
 
@@ -34,12 +36,14 @@ def setup_dependencies(
     market_scanner: BybitMarketScanner | None = None,
     breakout_scorer: BreakoutProbabilityEngine | None = None,
     breakout_manager: BreakoutTradeManager | None = None,
+    catalyst_analyzer: CatalystAnalyzerService | None = None,
 ) -> None:
     """Initialize global service singletons for dependency injection."""
     global _settings, _exchange_service, _sentiment_service
     global _storage_service, _strategy_service
     global _evaluator_service, _portfolio_service
     global _market_scanner, _breakout_scorer, _breakout_manager
+    global _catalyst_analyzer
     _settings = settings
     _exchange_service = exchange_service
     _sentiment_service = sentiment_service
@@ -49,6 +53,7 @@ def setup_dependencies(
     _portfolio_service = portfolio_service
     _market_scanner = market_scanner
     _breakout_scorer = breakout_scorer
+    _catalyst_analyzer = catalyst_analyzer
     _breakout_manager = breakout_manager
 
 
@@ -161,6 +166,19 @@ def get_breakout_scorer() -> BreakoutProbabilityEngine:
     return _breakout_scorer
 
 
+def get_catalyst_analyzer() -> CatalystAnalyzerService:
+    """Provide Stage-2 social, news, and on-chain catalyst analyzer."""
+    global _catalyst_analyzer
+    if _catalyst_analyzer is None:
+        settings = get_app_settings()
+        storage = get_storage()
+        _catalyst_analyzer = CatalystAnalyzerService(
+            settings=settings,
+            storage=storage,
+        )
+    return _catalyst_analyzer
+
+
 def get_breakout_manager() -> BreakoutTradeManager:
     """Provide altcoin breakout trade manager singleton."""
     global _breakout_manager
@@ -171,6 +189,7 @@ def get_breakout_manager() -> BreakoutTradeManager:
         scorer = get_breakout_scorer()
         sentiment = get_sentiment()
         storage = get_storage()
+        catalyst = get_catalyst_analyzer()
         _breakout_manager = BreakoutTradeManager(
             settings=settings,
             exchange=exchange,
@@ -178,5 +197,6 @@ def get_breakout_manager() -> BreakoutTradeManager:
             scorer=scorer,
             sentiment_service=sentiment,
             storage=storage,
+            catalyst_analyzer=catalyst,
         )
     return _breakout_manager

@@ -186,3 +186,30 @@ def test_evaluator_get_llm_without_key(
         llm=None,
     )
     assert evaluator._get_llm() is None
+
+    # With API key configured, _get_llm initializes ChatOpenAI and logs usage
+    cfg_key = test_settings.model_copy(
+        update={"OPENAI_API_KEY": "sk-test-eval"}
+    )
+    mock_store = MagicMock()
+    eval_with_key = AssetEvaluatorService(
+        settings=cfg_key,
+        exchange=mock_exchange,
+        sentiment_service=mock_sentiment_svc,
+        llm=None,
+        storage=mock_store,
+    )
+    assert eval_with_key._get_llm() is not None
+    fake_resp = MagicMock()
+    fake_resp.usage_metadata = None
+    fake_resp.response_metadata = {
+        "model_name": "gpt-4o-mini",
+        "token_usage": {
+            "prompt_tokens": 50,
+            "completion_tokens": 10,
+            "total_tokens": 60,
+        },
+    }
+    eval_with_key._llm = MagicMock(model_name=None)
+    eval_with_key._record_llm_usage(fake_resp, "p" * 260, "r" * 260)
+    assert mock_store.record_token_usage.call_count == 1

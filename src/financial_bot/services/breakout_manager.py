@@ -1,6 +1,7 @@
 """Automated breakout trade execution, tiered TPs, and ATR trailing stops."""
 
 import logging
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -14,10 +15,12 @@ from financial_bot.domain.breakout import (
     BreakoutScanSummary,
     BreakoutSignal,
     BreakoutStatusResponse,
+    CatalystVerdict,
     TradingMode,
     UniverseCandidate,
 )
 from financial_bot.domain.math import (
+    calculate_ma_regime_exposure,
     calculate_pnl,
     quantize_down,
     quantize_price,
@@ -32,6 +35,7 @@ from financial_bot.domain.models import (
     SentimentClassification,
 )
 from financial_bot.services.breakout_scorer import BreakoutProbabilityEngine
+from financial_bot.services.catalyst_analyzer import CatalystAnalyzerService
 from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.market_scanner import BybitMarketScanner
 from financial_bot.services.sentiment import SentimentService
@@ -70,6 +74,7 @@ class BreakoutTradeManager:
         scorer: BreakoutProbabilityEngine,
         sentiment_service: SentimentService,
         storage: StorageService | None = None,
+        catalyst_analyzer: CatalystAnalyzerService | None = None,
     ) -> None:
         self.settings = settings
         self.exchange = exchange
@@ -77,6 +82,7 @@ class BreakoutTradeManager:
         self.scorer = scorer
         self.sentiment_service = sentiment_service
         self.storage = storage
+        self.catalyst_analyzer = catalyst_analyzer
 
         self.trading_mode: TradingMode = resolve_trading_mode(settings)
         self.positions: dict[str, BreakoutPosition] = {}
@@ -87,6 +93,8 @@ class BreakoutTradeManager:
         self._cooldowns: dict[str, datetime] = {}
         self._daily_pnl_date: str = datetime.now(UTC).date().isoformat()
         self._daily_realized_pnl_usd: Decimal = Decimal("0.00")
+        self._bear_regime_cache_ts: float = 0.0
+        self._bear_regime_cached: bool = False
 
         if self.storage is not None:
             self._restore_from_storage()
@@ -638,6 +646,100 @@ class BreakoutTradeManager:
             is_final_exit=True,
         )
 
+    async def _is_btc_bear_regime(self) -> bool:
+        """Return True when benchmark BTC daily 50/150/200 MA exposure = 0%."""
+        if not self.settings.GRID_MA_REGIME_ENABLED or not hasattr(
+            self.exchange, "fetch_daily_closes"
+        ):
+            return False
+        now = time.time()
+        if (
+            self._bear_regime_cache_ts > 0.0
+            and (now - self._bear_regime_cache_ts) < 900
+        ):
+            return self._bear_regime_cached
+        try:
+            closes = await self.exchange.fetch_daily_closes(
+                self.settings.GRID_MA_REGIME_SYMBOL, limit=205
+            )
+            if isinstance(closes, list) and closes:
+                exp = calculate_ma_regime_exposure(closes)
+                self._bear_regime_cached = exp == Decimal("0.0000")
+            else:
+                self._bear_regime_cached = False
+        except Exception as exc:
+            logger.debug("BTC bear regime check skipped: %s", exc)
+            self._bear_regime_cached = False
+        self._bear_regime_cache_ts = now
+        return self._bear_regime_cached
+
+    async def _apply_stage2_catalyst_funnel(
+        self,
+        signals: list[BreakoutSignal],
+        effective_threshold: Decimal,
+    ) -> list[BreakoutSignal]:
+        """Run Stage-2 social, news, announcement & TVL gate on candidates."""
+        if (
+            self.catalyst_analyzer is None
+            or not self.settings.BREAKOUT_CATALYST_ENABLED
+            or not signals
+        ):
+            return signals
+
+        stage1_floor = min(
+            effective_threshold, self.settings.BREAKOUT_STAGE1_MIN_PROBABILITY
+        )
+        shortlisted = [
+            sig
+            for sig in signals
+            if sig.probability >= stage1_floor
+            and all(
+                r.startswith("probability_below_threshold")
+                for r in sig.rejection_reasons
+            )
+        ]
+        if not shortlisted:
+            return signals
+
+        bear_regime = await self._is_btc_bear_regime()
+        for sig in shortlisted:
+            orig_math = sig.probability
+            assessment = await self.catalyst_analyzer.evaluate_symbol(
+                sig.symbol, math_probability=orig_math
+            )
+            sig.math_probability = orig_math
+            sig.catalyst = assessment
+
+            adj_prob = (
+                orig_math + assessment.probability_adjustment
+            ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            new_prob = max(Decimal("0.0000"), min(Decimal("1.0000"), adj_prob))
+            sig.probability = new_prob
+
+            reasons: list[str] = []
+            if assessment.verdict == CatalystVerdict.VETO:
+                reasons.append(f"catalyst_veto({assessment.reasoning[:60]})")
+            if new_prob < effective_threshold:
+                reasons.append(
+                    f"probability_below_threshold("
+                    f"{new_prob}<{effective_threshold})"
+                )
+            if (
+                bear_regime
+                and self.settings.BREAKOUT_REQUIRE_CATALYST_IN_BEAR
+                and assessment.verdict != CatalystVerdict.BOOST
+            ):
+                reasons.append("bear_regime_requires_catalyst")
+
+            sig.rejection_reasons = reasons
+            sig.is_actionable = len(reasons) == 0
+
+        signals.sort(
+            key=lambda s: (s.is_actionable, s.probability, s.raw_score),
+            reverse=True,
+        )
+        return signals
+
     async def scan_and_score(
         self,
         limit: int | None = None,
@@ -658,8 +760,16 @@ class BreakoutTradeManager:
                 min_notional=md.candidate.min_notional,
             )
 
+        effective_threshold = (
+            min_probability
+            if min_probability is not None
+            else self.settings.BREAKOUT_PROBABILITY_THRESHOLD
+        )
         signals = self.scorer.score_batch(
             market_data, probability_threshold=min_probability
+        )
+        signals = await self._apply_stage2_catalyst_funnel(
+            signals, effective_threshold=effective_threshold
         )
         now_iso = datetime.now(UTC).isoformat()
         self.latest_signals = signals

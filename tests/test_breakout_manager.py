@@ -11,7 +11,10 @@ from financial_bot.config import Settings
 from financial_bot.domain.breakout import (
     BreakoutPositionStatus,
     BreakoutSignal,
+    CatalystAssessment,
+    CatalystVerdict,
     FeatureBreakdown,
+    SymbolMarketData,
     TakeProfitTier,
     TradingMode,
     UniverseCandidate,
@@ -444,3 +447,166 @@ async def test_tick_positions_and_scan_and_score(
     assert (
         await mgr.evaluate_position_on_price("LINK/USDT", Decimal("0")) == []
     )
+
+
+@pytest.mark.asyncio
+async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    """Verify Stage-2 boosts near-threshold setups and vetoes traps."""
+    mgr = _make_manager(test_settings, tmp_path)
+    mgr.settings = mgr.settings.model_copy(
+        update={
+            "BREAKOUT_PROBABILITY_THRESHOLD": Decimal("0.65"),
+            "BREAKOUT_STAGE1_MIN_PROBABILITY": Decimal("0.55"),
+            "BREAKOUT_CATALYST_ENABLED": True,
+            "BREAKOUT_REQUIRE_CATALYST_IN_BEAR": True,
+            "GRID_MA_REGIME_ENABLED": True,
+        }
+    )
+
+    # Simulate BTC daily closes in 0% bear regime (declining from 300 -> 96)
+    bear_closes = [Decimal(str(300 - i)) for i in range(205)]
+    mgr.exchange.fetch_daily_closes = AsyncMock(return_value=bear_closes)  # type: ignore[method-assign]
+    mgr.scanner.scan_market = AsyncMock(return_value=(4, []))  # type: ignore[method-assign]
+
+    sig_boost = _make_signal(
+        symbol="AAVE/USDT",
+        probability=Decimal("0.5800"),
+        actionable=False,
+    )
+    sig_boost.rejection_reasons = ["probability_below_threshold(0.5800<0.65)"]
+
+    sig_veto = _make_signal(
+        symbol="HACK/USDT",
+        probability=Decimal("0.7800"),
+        actionable=True,
+    )
+
+    sig_neutral_bear = _make_signal(
+        symbol="QUIET/USDT",
+        probability=Decimal("0.7400"),
+        actionable=True,
+    )
+
+    sig_wick_rejected = _make_signal(
+        symbol="WICK/USDT",
+        probability=Decimal("0.6200"),
+        actionable=False,
+    )
+    sig_wick_rejected.rejection_reasons = [
+        "probability_below_threshold(0.6200<0.65)",
+        "trigger_ibs_below_threshold(0.3000<0.75)",
+    ]
+
+    mgr.scorer.score_batch = lambda _md, probability_threshold=None: [  # type: ignore[method-assign]
+        sig_veto,
+        sig_neutral_bear,
+        sig_wick_rejected,
+        sig_boost,
+    ]
+
+    assessments = {
+        "AAVE/USDT": CatalystAssessment(
+            symbol="AAVE/USDT",
+            verdict=CatalystVerdict.BOOST,
+            catalyst_score=Decimal("0.85"),
+            probability_adjustment=Decimal("0.1000"),
+            reasoning="V4 mainnet + TVL inflow",
+        ),
+        "HACK/USDT": CatalystAssessment(
+            symbol="HACK/USDT",
+            verdict=CatalystVerdict.VETO,
+            catalyst_score=Decimal("-0.95"),
+            probability_adjustment=Decimal("-0.5000"),
+            reasoning="Bridge exploit reported",
+        ),
+        "QUIET/USDT": CatalystAssessment(
+            symbol="QUIET/USDT",
+            verdict=CatalystVerdict.NEUTRAL,
+            catalyst_score=Decimal("0.00"),
+            probability_adjustment=Decimal("0.0000"),
+            reasoning="No off-chart catalyst",
+        ),
+    }
+
+    mock_catalyst = AsyncMock()
+    mock_catalyst.evaluate_symbol.side_effect = (
+        lambda sym, math_probability=Decimal("0.60"): assessments[sym]
+    )
+    mgr.catalyst_analyzer = mock_catalyst
+
+    summary = await mgr.scan_and_score(auto_execute=True)
+
+    # WICK/USDT must NOT call Stage-2 because it failed trigger_ibs gate
+    called_syms = [
+        c.args[0] for c in mock_catalyst.evaluate_symbol.await_args_list
+    ]
+    assert "WICK/USDT" not in called_syms
+    assert set(called_syms) == {"AAVE/USDT", "HACK/USDT", "QUIET/USDT"}
+
+    # Only AAVE/USDT passes both threshold (0.58 + 0.10 = 0.68 >= 0.65)
+    # and the bear-regime catalyst requirement!
+    assert summary.actionable_count == 1
+    assert len(summary.executed_entries) == 1
+    assert summary.executed_entries[0].symbol == "AAVE/USDT"
+
+    by_sym = {s.symbol: s for s in summary.signals}
+    assert by_sym["AAVE/USDT"].math_probability == Decimal("0.5800")
+    assert by_sym["AAVE/USDT"].probability == Decimal("0.6800")
+    assert by_sym["AAVE/USDT"].is_actionable is True
+
+    assert by_sym["HACK/USDT"].is_actionable is False
+    assert any(
+        r.startswith("catalyst_veto")
+        for r in by_sym["HACK/USDT"].rejection_reasons
+    )
+
+    assert by_sym["QUIET/USDT"].is_actionable is False
+    assert (
+        "bear_regime_requires_catalyst"
+        in by_sym["QUIET/USDT"].rejection_reasons
+    )
+
+    # Cached bear regime branch + empty shortlist branch
+    assert await mgr._is_btc_bear_regime() is True
+    assert await mgr._apply_stage2_catalyst_funnel(
+        [sig_wick_rejected], Decimal("0.65")
+    ) == [sig_wick_rejected]
+
+    # Bear regime disabled / empty / error fallback branches
+    mgr._bear_regime_cache_ts = 0.0
+    mgr.exchange.fetch_daily_closes = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    assert await mgr._is_btc_bear_regime() is False
+    mgr._bear_regime_cache_ts = 0.0
+    mgr.exchange.fetch_daily_closes = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("ccxt timeout")
+    )
+    assert await mgr._is_btc_bear_regime() is False
+    mgr.settings = mgr.settings.model_copy(
+        update={"GRID_MA_REGIME_ENABLED": False}
+    )
+    assert await mgr._is_btc_bear_regime() is False
+
+    # Cover duplicate entry rejection + scan auto_execute=False
+    assert await mgr.enter_position(_make_signal(symbol="AAVE/USDT")) is None
+    sample_md = SymbolMarketData(
+        candidate=UniverseCandidate(
+            symbol="AAVE/USDT",
+            exchange_symbol="AAVEUSDT",
+            base_coin="AAVE",
+            quote_coin="USDT",
+            last_price=Decimal("100.00"),
+            bid_price=Decimal("99.95"),
+            ask_price=Decimal("100.05"),
+            spread_bps=Decimal("10.0"),
+            turnover_24h_usd=Decimal("15000000"),
+            price_change_24h_pct=Decimal("4.2"),
+            step_size=Decimal("0.01"),
+            tick_size=Decimal("0.01"),
+            min_notional=Decimal("5.0"),
+        )
+    )
+    mgr.scanner.scan_market = AsyncMock(return_value=(1, [sample_md]))  # type: ignore[method-assign]
+    no_exec = await mgr.scan_and_score(auto_execute=False)
+    assert no_exec.executed_entries == []

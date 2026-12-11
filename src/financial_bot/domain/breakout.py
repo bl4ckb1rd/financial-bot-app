@@ -164,6 +164,41 @@ class TakeProfitTier(BaseModel):
     filled_at: str | None = None
 
 
+class CatalystVerdict(StrEnum):
+    """Stage-2 off-chart catalyst, social, and on-chain verdict."""
+
+    BOOST = "boost"
+    NEUTRAL = "neutral"
+    VETO = "veto"
+
+
+class CatalystAssessment(BaseModel):
+    """Structured Stage-2 social, news, and on-chain intelligence result."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str
+    verdict: CatalystVerdict
+    catalyst_score: Decimal = Field(
+        description="Normalized catalyst score in [-1.00, +1.00]"
+    )
+    probability_adjustment: Decimal = Field(
+        description="Signed adjustment applied to Stage-1 math probability"
+    )
+    is_trending_coingecko: bool = False
+    trending_rank: int | None = None
+    trending_categories: list[str] = Field(default_factory=list)
+    tvl_usd: Decimal = Field(default=Decimal("0"))
+    tvl_change_1d_pct: Decimal = Field(default=Decimal("0"))
+    tvl_change_7d_pct: Decimal = Field(default=Decimal("0"))
+    protocol_category: str = ""
+    bybit_announcements: list[str] = Field(default_factory=list)
+    news_headlines: list[str] = Field(default_factory=list)
+    community_threads: list[str] = Field(default_factory=list)
+    source: str = "deterministic"
+    reasoning: str = ""
+
+
 class BreakoutSignal(BaseModel):
     """Calibrated breakout scoring output for a single altcoin."""
 
@@ -172,8 +207,10 @@ class BreakoutSignal(BaseModel):
     timestamp: str
     symbol: str
     probability: Decimal
+    math_probability: Decimal | None = None
     raw_score: Decimal
     feature_breakdown: FeatureBreakdown
+    catalyst: CatalystAssessment | None = None
     suggested_entry: Decimal
     stop_loss: Decimal
     take_profit_tiers: list[TakeProfitTier]
