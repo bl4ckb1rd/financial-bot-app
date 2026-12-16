@@ -1,9 +1,10 @@
 """Out-of-band macro crypto sentiment analysis using LangChain."""
 
+import json
 import logging
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -18,6 +19,12 @@ from financial_bot.domain.models import (
     SentimentResult,
 )
 from financial_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
+from financial_bot.services.decisions_client import (
+    DECISIONS_MODEL,
+    DecisionResponse,
+    OpenAIDecisionsClient,
+    normalize_rubric_score,
+)
 
 if TYPE_CHECKING:
     pass
@@ -35,6 +42,111 @@ Headlines:
 """
 
 
+SENTIMENT_DECISION_QUESTIONS: list[dict[str, Any]] = [
+    {
+        "type": "choice",
+        "name": "macro_sentiment",
+        "instructions": (
+            "Classify the overall macro crypto market sentiment reflected "
+            "by these news headlines."
+        ),
+        "choices": [
+            {
+                "value": "BULLISH",
+                "description": (
+                    "Predominantly positive momentum, adoption, inflows, "
+                    "or upward catalysts."
+                ),
+            },
+            {
+                "value": "NEUTRAL",
+                "description": (
+                    "Balanced, mixed, or sideways market signals without "
+                    "clear directional bias."
+                ),
+            },
+            {
+                "value": "BEARISH",
+                "description": (
+                    "Predominantly negative news, selloffs, hacks, bans, "
+                    "or downward pressure."
+                ),
+            },
+        ],
+    },
+    {
+        "type": "choice",
+        "name": "risk_level",
+        "instructions": (
+            "Assess the operational trading risk level for spot grid "
+            "trading based on these headlines."
+        ),
+        "choices": [
+            {
+                "value": "LOW",
+                "description": (
+                    "Calm or constructive macro backdrop with low tail risk."
+                ),
+            },
+            {
+                "value": "MEDIUM",
+                "description": (
+                    "Moderate uncertainty or routine market volatility."
+                ),
+            },
+            {
+                "value": "HIGH",
+                "description": (
+                    "Elevated crash risk, regulatory shocks, exchange hacks, "
+                    "or severe instability."
+                ),
+            },
+        ],
+    },
+    {
+        "type": "score",
+        "name": "sentiment_score",
+        "instructions": (
+            "Rate the overall macro crypto sentiment from strongly bearish "
+            "to strongly bullish."
+        ),
+        "levels": [
+            {
+                "label": "Strongly Bearish",
+                "description": (
+                    "Severe downside panic, major hacks, or systemic shocks."
+                ),
+            },
+            {
+                "label": "Moderately Bearish",
+                "description": (
+                    "Net negative headlines and cautious risk-off tone."
+                ),
+            },
+            {
+                "label": "Neutral",
+                "description": (
+                    "Balanced or range-bound news without strong bias."
+                ),
+            },
+            {
+                "label": "Moderately Bullish",
+                "description": (
+                    "Net positive developments and constructive momentum."
+                ),
+            },
+            {
+                "label": "Strongly Bullish",
+                "description": (
+                    "Strong broad rally, major inflows, or high-conviction "
+                    "bullish catalysts."
+                ),
+            },
+        ],
+    },
+]
+
+
 class SentimentService:
     """Asynchronous sentiment analyzer evaluating macro news headlines."""
 
@@ -44,11 +156,13 @@ class SentimentService:
         llm: Any | None = None,
         http_client: httpx.AsyncClient | None = None,
         storage: Any | None = None,
+        decisions_client: OpenAIDecisionsClient | None = None,
     ) -> None:
         self.settings = settings
         self.llm = llm
         self._http_client = http_client
         self.storage = storage
+        self._decisions_client = decisions_client
         self.parser = PydanticOutputParser(pydantic_object=SentimentResult)
         self.prompt = PromptTemplate(
             template=SENTIMENT_PROMPT_TEMPLATE,
@@ -78,6 +192,17 @@ class SentimentService:
             except Exception as exc:
                 logger.warning("Failed to initialize ChatOpenAI: %s", exc)
         return self.llm
+
+    def _get_decisions_client(self) -> OpenAIDecisionsClient | None:
+        """Lazily initialize OpenAI Decisions client (gpt-6-luna only)."""
+        if self._decisions_client is None and getattr(
+            self.settings, "OPENAI_API_KEY", None
+        ):
+            self._decisions_client = OpenAIDecisionsClient(
+                api_key=self.settings.OPENAI_API_KEY,
+                base_url=self.settings.DECISIONS_API_BASE_URL,
+            )
+        return self._decisions_client
 
     async def get_latest_sentiment(self) -> SentimentResult:
         """Return the most recently computed sentiment result."""
@@ -164,41 +289,166 @@ class SentimentService:
         )
         formatted_headlines = "\n".join(f"- {h}" for h in target_headlines)
 
-        active_llm = self._get_llm()
-        if active_llm is not None:
-            try:
-                formatted_prompt = self.prompt.format(
-                    headlines=formatted_headlines
-                )
-                response = await active_llm.ainvoke(formatted_prompt)
-                raw_text = (
-                    response.content
-                    if hasattr(response, "content")
-                    else str(response)
-                )
-                result = self.parser.parse(raw_text)
-                self._last_result = result
-                self._record_llm_usage(
-                    response=response,
-                    prompt_text=formatted_prompt,
-                    response_text=raw_text,
-                )
-                logger.info(
-                    "Sentiment evaluated via LLM: %s (%s)",
-                    result.sentiment,
-                    result.risk_level,
-                )
-                return result
-            except Exception as exc:
-                logger.warning(
-                    "LLM evaluation or parsing failed: %s. Using fallback.",
-                    exc,
-                )
+        if self.settings.LLM_PROVIDER == "decisions":
+            decisions_client = self._get_decisions_client()
+            if decisions_client is not None:
+                try:
+                    result = await self._evaluate_with_decisions(
+                        headlines=target_headlines,
+                        formatted_headlines=formatted_headlines,
+                        client=decisions_client,
+                    )
+                    self._last_result = result
+                    logger.info(
+                        "Sentiment evaluated via Decisions (%s): %s (%s)",
+                        DECISIONS_MODEL,
+                        result.sentiment,
+                        result.risk_level,
+                    )
+                    return result
+                except Exception as exc:
+                    logger.warning(
+                        "Decisions API sentiment evaluation failed: %s. "
+                        "Using fallback.",
+                        exc,
+                    )
+        else:
+            active_llm = self._get_llm()
+            if active_llm is not None:
+                try:
+                    formatted_prompt = self.prompt.format(
+                        headlines=formatted_headlines
+                    )
+                    response = await active_llm.ainvoke(formatted_prompt)
+                    raw_text = (
+                        response.content
+                        if hasattr(response, "content")
+                        else str(response)
+                    )
+                    result = self.parser.parse(raw_text)
+                    self._last_result = result
+                    self._record_llm_usage(
+                        response=response,
+                        prompt_text=formatted_prompt,
+                        response_text=raw_text,
+                    )
+                    logger.info(
+                        "Sentiment evaluated via LLM: %s (%s)",
+                        result.sentiment,
+                        result.risk_level,
+                    )
+                    return result
+                except Exception as exc:
+                    logger.warning(
+                        "LLM evaluation or parsing failed: %s. "
+                        "Using fallback.",
+                        exc,
+                    )
 
         # Deterministic rule-based fallback when LLM is not provided or fails
         result = self._deterministic_fallback_sentiment(target_headlines)
         self._last_result = result
         return result
+
+    async def _evaluate_with_decisions(
+        self,
+        headlines: list[str],
+        formatted_headlines: str,
+        client: OpenAIDecisionsClient,
+    ) -> SentimentResult:
+        """Evaluate macro headlines via OpenAI Decisions API (gpt-6-luna)."""
+        input_text = f"Macro crypto news headlines:\n{formatted_headlines}"
+        decision_resp = await client.create_decision(
+            input_data=input_text,
+            questions=SENTIMENT_DECISION_QUESTIONS,
+        )
+
+        sent_ans = decision_resp.answers.get("macro_sentiment")
+        risk_ans = decision_resp.answers.get("risk_level")
+        score_ans = decision_resp.answers.get("sentiment_score")
+
+        if (
+            not sent_ans
+            or not risk_ans
+            or not score_ans
+            or sent_ans.get("type") != "choice"
+            or risk_ans.get("type") != "choice"
+            or score_ans.get("type") != "score"
+        ):
+            raise ValueError(
+                "Decisions API returned missing or refused sentiment answers"
+            )
+
+        sentiment = SentimentClassification(str(sent_ans["choice"]))
+        risk_level = RiskLevel(str(risk_ans["choice"]))
+        score = normalize_rubric_score(score_ans["score"], num_levels=5)
+
+        sent_conf = (
+            Decimal(str(sent_ans.get("confidence", 0))) * Decimal("100")
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        risk_conf = (
+            Decimal(str(risk_ans.get("confidence", 0))) * Decimal("100")
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        reasoning = (
+            f"Decisions ({decision_resp.model}): {sentiment.value} "
+            f"({sent_conf}% conf), {risk_level.value} risk "
+            f"({risk_conf}% conf), score {score} across "
+            f"{len(headlines)} headlines"
+        )
+
+        self._record_decisions_usage(
+            decision_resp=decision_resp,
+            prompt_text=input_text,
+            response_text=json.dumps(decision_resp.raw_answers),
+        )
+        return SentimentResult(
+            sentiment=sentiment,
+            risk_level=risk_level,
+            score=score,
+            reasoning=reasoning,
+        )
+
+    def _record_decisions_usage(
+        self,
+        decision_resp: DecisionResponse,
+        prompt_text: str,
+        response_text: str,
+    ) -> None:
+        """Persist token usage metrics from an OpenAI Decisions response."""
+        if self.storage is None:
+            return
+        try:
+            usage = decision_resp.usage
+            cost = calculate_token_cost(
+                model=decision_resp.model,
+                prompt_tokens=usage.input_tokens,
+                completion_tokens=usage.output_tokens,
+                cached_tokens=usage.cached_tokens,
+            )
+            record = TokenUsageRecord(
+                timestamp=datetime.now(UTC).isoformat(),
+                caller="macro_sentiment",
+                model=decision_resp.model,
+                prompt_tokens=usage.input_tokens,
+                completion_tokens=usage.output_tokens,
+                total_tokens=usage.total_tokens,
+                cost_usd=cost,
+                prompt_preview=(
+                    prompt_text[:250] + "..."
+                    if len(prompt_text) > 250
+                    else prompt_text
+                ),
+                response_preview=(
+                    response_text[:250] + "..."
+                    if len(response_text) > 250
+                    else response_text
+                ),
+            )
+            self.storage.record_token_usage(record)
+        except Exception as exc:
+            logger.warning(
+                "Failed to record Decisions sentiment token usage: %s", exc
+            )
 
     def _record_llm_usage(
         self,

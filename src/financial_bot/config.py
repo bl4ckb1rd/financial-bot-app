@@ -1,6 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -122,11 +123,22 @@ class Settings(BaseSettings):
 
     OPENAI_API_KEY: str = Field(
         default="",
-        description="OpenAI API key for LangChain evaluation",
+        description="OpenAI API key for LLM evaluation",
+    )
+    LLM_PROVIDER: Literal["chat", "decisions"] = Field(
+        default="chat",
+        description=(
+            "OpenAI backend: 'chat' (LangChain ChatOpenAI) or "
+            "'decisions' (POST /v1/decisions with gpt-6-luna)"
+        ),
     )
     LLM_MODEL: str = Field(
         default="gpt-4o-mini",
-        description="Language model for sentiment scoring",
+        description="Language model for chat-based sentiment/asset scoring",
+    )
+    DECISIONS_API_BASE_URL: str = Field(
+        default="https://api.openai.com/v1",
+        description="Base URL for OpenAI Decisions API (POST /decisions)",
     )
 
     POLL_INTERVAL_SECONDS: int = Field(
