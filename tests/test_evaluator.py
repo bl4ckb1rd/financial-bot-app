@@ -37,14 +37,14 @@ def mock_exchange() -> ExchangeService:
 @pytest.fixture
 def mock_sentiment_svc() -> SentimentService:
     sentiment = MagicMock(spec=SentimentService)
-    sentiment.evaluate_sentiment = AsyncMock(
-        return_value=SentimentResult(
-            sentiment=SentimentClassification.BULLISH,
-            risk_level=RiskLevel.LOW,
-            score=Decimal("0.60"),
-            reasoning="Market strong",
-        )
+    cached_result = SentimentResult(
+        sentiment=SentimentClassification.BULLISH,
+        risk_level=RiskLevel.LOW,
+        score=Decimal("0.60"),
+        reasoning="Market strong",
     )
+    sentiment.get_latest_sentiment = AsyncMock(return_value=cached_result)
+    sentiment.evaluate_sentiment = AsyncMock(return_value=cached_result)
     sentiment.fetch_headlines = AsyncMock(
         return_value=["Bitcoin breaks out", "Ethereum layer 2 gains"]
     )
@@ -72,6 +72,8 @@ async def test_evaluator_deterministic(
     assert len(result.rankings) == 2
     assert result.rankings[0].score >= result.rankings[1].score
     assert len(result.active_allocations) == 2
+    mock_sentiment_svc.get_latest_sentiment.assert_awaited_once()
+    mock_sentiment_svc.evaluate_sentiment.assert_not_awaited()
 
 
 @pytest.mark.asyncio

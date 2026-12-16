@@ -97,7 +97,7 @@ class AssetEvaluatorService:
         stats_results = await asyncio.gather(*stats_tasks)
         market_stats = dict(stats_results)
 
-        macro_sentiment = await self.sentiment_service.evaluate_sentiment()
+        macro_sentiment = await self.sentiment_service.get_latest_sentiment()
         headlines = await self.sentiment_service.fetch_headlines()
 
         llm_client = self._get_llm()
