@@ -9,7 +9,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from langchain_core.messages import SystemMessage
@@ -22,6 +22,11 @@ from financial_bot.domain.breakout import (
     CatalystVerdict,
 )
 from financial_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
+from financial_bot.services.decisions_client import (
+    DecisionResponse,
+    OpenAIDecisionsClient,
+    normalize_rubric_score,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +132,132 @@ class LLMCatalystOutput(BaseModel):
     reasoning: str
 
 
+CATALYST_DECISION_QUESTIONS: list[dict[str, Any]] = [
+    {
+        "type": "choice",
+        "name": "verdict",
+        "instructions": (
+            "Evaluate this Stage-1 altcoin breakout candidate using the "
+            "supplied CoinGecko trending data, DefiLlama TVL flows, Bybit "
+            "announcements, and 48h coin news/community threads."
+        ),
+        "choices": [
+            {
+                "value": "boost",
+                "description": (
+                    "Positive fundamental catalyst, exchange listing/promo, "
+                    "top-10 CoinGecko trending momentum with constructive "
+                    "news, or real on-chain TVL inflow."
+                ),
+            },
+            {
+                "value": "neutral",
+                "description": (
+                    "Routine, mixed, or absent off-chart news without a "
+                    "decisive catalyst or asset-specific red flag."
+                ),
+            },
+            {
+                "value": "veto",
+                "description": (
+                    "Asset-specific red flag: hack, exploit, delisting, "
+                    "lawsuit, major token unlock dump, whale liquidity "
+                    "drain, or late-stage retail hype trap."
+                ),
+            },
+        ],
+    },
+    {
+        "type": "score",
+        "name": "catalyst_score",
+        "instructions": (
+            "Rate the off-chart catalyst & on-chain conviction from "
+            "severe negative red flag to high-conviction bullish catalyst."
+        ),
+        "levels": [
+            {
+                "label": "Severe Negative / Veto",
+                "description": (
+                    "Exploit, delisting, unlock dump, or whale TVL drain."
+                ),
+            },
+            {
+                "label": "Moderately Negative",
+                "description": (
+                    "Net negative headlines, TVL outflows, or hype risk."
+                ),
+            },
+            {
+                "label": "Neutral",
+                "description": (
+                    "No distinct off-chart catalyst or balanced signals."
+                ),
+            },
+            {
+                "label": "Moderately Bullish Catalyst",
+                "description": (
+                    "Constructive coin news, trending traction, or TVL growth."
+                ),
+            },
+            {
+                "label": "High-Conviction Bullish Catalyst",
+                "description": (
+                    "Major upgrade, listing/promo, institutional adoption, "
+                    "or surging on-chain inflows."
+                ),
+            },
+        ],
+    },
+    {
+        "type": "choice",
+        "name": "primary_driver",
+        "instructions": (
+            "Select the single primary factor driving this catalyst verdict."
+        ),
+        "choices": [
+            {
+                "value": "EXCHANGE_LISTING_OR_PROMO",
+                "description": "Exchange listing, launchpool, or campaign.",
+            },
+            {
+                "value": "PROTOCOL_UPGRADE_OR_PARTNERSHIP",
+                "description": (
+                    "Mainnet launch, upgrade, partnership, or buyback/burn."
+                ),
+            },
+            {
+                "value": "ONCHAIN_TVL_INFLOW",
+                "description": "Material DefiLlama on-chain TVL inflow.",
+            },
+            {
+                "value": "TRENDING_MOMENTUM",
+                "description": (
+                    "CoinGecko trending rank and sector rotation momentum."
+                ),
+            },
+            {
+                "value": "NO_DISTINCT_CATALYST",
+                "description": "No major positive catalyst or severe risk.",
+            },
+            {
+                "value": "TOKEN_UNLOCK_OR_WHALE_DUMP",
+                "description": (
+                    "Token unlock dilution, whale withdrawal, or TVL outflow."
+                ),
+            },
+            {
+                "value": "SECURITY_OR_REGULATORY_RISK",
+                "description": "Hack, exploit, delisting, or regulatory hit.",
+            },
+            {
+                "value": "LATE_EUPHORIA_TRAP",
+                "description": "Unsustainable parabolic retail hype.",
+            },
+        ],
+    },
+]
+
+
 def _safe_dec(val: Any, default: str = "0") -> Decimal:
     """Safely convert arbitrary API number/string to Decimal."""
     if val is None or val == "":
@@ -218,11 +349,13 @@ class CatalystAnalyzerService:
         storage: Any | None = None,
         global_cache_ttl_seconds: int = 1800,
         symbol_cache_ttl_seconds: int = 900,
+        decisions_client: OpenAIDecisionsClient | None = None,
     ) -> None:
         self.settings = settings
         self._client = http_client
         self._owns_client = http_client is None
         self._llm = llm
+        self._decisions_client = decisions_client
         self.storage = storage
         self._global_ttl = global_cache_ttl_seconds
         self._symbol_ttl = symbol_cache_ttl_seconds
@@ -256,6 +389,24 @@ class CatalystAnalyzerService:
         if self._client is not None and self._owns_client:
             await self._client.aclose()
             self._client = None
+
+    def _effective_provider(self) -> Literal["chat", "decisions"]:
+        """Resolve active LLM backend ('decisions' or 'chat') for Stage-2."""
+        override = self.settings.CATALYST_LLM_PROVIDER
+        if override == "decisions":
+            return "decisions"
+        if override == "chat":
+            return "chat"
+        return self.settings.LLM_PROVIDER
+
+    def _get_decisions_client(self) -> OpenAIDecisionsClient | None:
+        """Lazily initialize OpenAI Decisions client (gpt-6-luna)."""
+        if self._decisions_client is None and self.settings.OPENAI_API_KEY:
+            self._decisions_client = OpenAIDecisionsClient(
+                api_key=self.settings.OPENAI_API_KEY,
+                base_url=self.settings.DECISIONS_API_BASE_URL,
+            )
+        return self._decisions_client
 
     def _get_llm(self) -> Any:
         """Lazily initialize ChatOpenAI when OPENAI_API_KEY is configured."""
@@ -773,6 +924,122 @@ class CatalystAnalyzerService:
         except Exception as exc:
             logger.warning("Failed to record catalyst token usage: %s", exc)
 
+    async def _evaluate_with_decisions(
+        self,
+        symbol: str,
+        math_probability: Decimal,
+        news_titles: list[str],
+        community_titles: list[str],
+        listing_hits: list[str],
+        trending_rank: int | None,
+        tvl_info: dict[str, Any] | None,
+        client: OpenAIDecisionsClient,
+    ) -> tuple[CatalystVerdict, Decimal, str]:
+        """Run OpenAI Decisions API (gpt-6-luna) Stage-2 catalyst gate."""
+        tvl_summary = (
+            {
+                "tvl_usd": f"{_safe_dec(tvl_info.get('tvl')):.0f}",
+                "change_1d_pct": f"{_safe_dec(tvl_info.get('change_1d')):.2f}",
+                "change_7d_pct": f"{_safe_dec(tvl_info.get('change_7d')):.2f}",
+                "category": str(tvl_info.get("category", "")),
+            }
+            if tvl_info is not None
+            else None
+        )
+        evidence = {
+            "symbol": symbol,
+            "stage1_math_probability": str(math_probability),
+            "coingecko_trending_rank": trending_rank,
+            "rotating_categories": self._trending_categories,
+            "defillama_tvl": tvl_summary,
+            "bybit_official_announcements": listing_hits,
+            "recent_48h_coin_news": news_titles,
+            "recent_48h_community_threads": community_titles,
+        }
+        input_text = (
+            f"Altcoin Stage-2 breakout catalyst evidence:\n"
+            f"{json.dumps(evidence, indent=2)}"
+        )
+        decision_resp = await client.create_decision(
+            input_data=input_text,
+            questions=CATALYST_DECISION_QUESTIONS,
+        )
+
+        verdict_ans = decision_resp.answers.get("verdict")
+        score_ans = decision_resp.answers.get("catalyst_score")
+        driver_ans = decision_resp.answers.get("primary_driver")
+        if (
+            not verdict_ans
+            or not score_ans
+            or not driver_ans
+            or verdict_ans.get("type") != "choice"
+            or score_ans.get("type") != "score"
+            or driver_ans.get("type") != "choice"
+        ):
+            raise ValueError(
+                "Decisions API returned missing or refused catalyst answers"
+            )
+
+        verdict = CatalystVerdict(str(verdict_ans["choice"]))
+        score_dec = normalize_rubric_score(score_ans["score"], num_levels=5)
+        if verdict == CatalystVerdict.VETO and score_dec > Decimal("-0.50"):
+            score_dec = Decimal("-0.50")
+        elif verdict == CatalystVerdict.BOOST and score_dec < Decimal("0.30"):
+            score_dec = Decimal("0.30")
+
+        driver = str(driver_ans["choice"])
+        conf_pct = (
+            Decimal(str(verdict_ans.get("confidence", 0))) * Decimal("100")
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        top_news = f" | top: {news_titles[0][:80]}" if news_titles else ""
+        reasoning = (
+            f"Decisions ({decision_resp.model}): {verdict.value} "
+            f"({conf_pct}% conf), score {score_dec}, "
+            f"driver={driver}{top_news}"
+        )
+
+        self._record_decisions_usage(
+            decision_resp=decision_resp,
+            prompt_text=input_text,
+            response_text=json.dumps(decision_resp.raw_answers),
+        )
+        return verdict, score_dec, reasoning
+
+    def _record_decisions_usage(
+        self,
+        decision_resp: DecisionResponse,
+        prompt_text: str,
+        response_text: str,
+    ) -> None:
+        """Persist Stage-2 OpenAI Decisions API token cost to SQLite."""
+        if self.storage is None:
+            return
+        try:
+            usage = decision_resp.usage
+            cost = calculate_token_cost(
+                model=decision_resp.model,
+                prompt_tokens=usage.input_tokens,
+                completion_tokens=usage.output_tokens,
+                cached_tokens=usage.cached_tokens,
+            )
+            self.storage.record_token_usage(
+                TokenUsageRecord(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    caller="breakout_catalyst",
+                    model=decision_resp.model,
+                    prompt_tokens=usage.input_tokens,
+                    completion_tokens=usage.output_tokens,
+                    total_tokens=usage.total_tokens,
+                    cost_usd=cost,
+                    prompt_preview=prompt_text[:250],
+                    response_preview=response_text[:250],
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to record Decisions catalyst token usage: %s", exc
+            )
+
     async def evaluate_symbol(
         self,
         symbol: str,
@@ -855,8 +1122,8 @@ class CatalystAnalyzerService:
             self._symbol_cache[norm_sym] = (now, assessment)
             return assessment
 
-        # 2. Evaluate via LLM when available and signals/headlines exist,
-        # falling back seamlessly to deterministic rule engine.
+        # 2. Evaluate via Decisions API (gpt-6-luna) or ChatOpenAI when
+        #    available and context exists, falling back to rule engine.
         source = "deterministic"
         has_context = bool(
             news_titles
@@ -865,28 +1132,85 @@ class CatalystAnalyzerService:
             or trending_rank is not None
             or tvl_info is not None
         )
-        llm_client = self._get_llm() if has_context else None
+        provider = self._effective_provider()
 
-        if llm_client is not None:
-            try:
-                verdict, score, reasoning = await self._evaluate_with_llm(
+        if has_context and provider == "decisions":
+            dec_client = self._get_decisions_client()
+            if dec_client is not None:
+                try:
+                    (
+                        verdict,
+                        score,
+                        reasoning,
+                    ) = await self._evaluate_with_decisions(
+                        symbol=norm_sym,
+                        math_probability=math_probability,
+                        news_titles=news_titles,
+                        community_titles=community_titles,
+                        listing_hits=listing_hits,
+                        trending_rank=trending_rank,
+                        tvl_info=tvl_info,
+                        client=dec_client,
+                    )
+                    source = "decisions"
+                except Exception as exc:
+                    logger.warning(
+                        "Catalyst Decisions evaluation failed for %s (%s); "
+                        "using deterministic fallback",
+                        norm_sym,
+                        exc,
+                    )
+                    verdict, score, reasoning = self._evaluate_deterministic(
+                        symbol=norm_sym,
+                        base_coin=base_coin,
+                        news_titles=news_titles,
+                        community_titles=community_titles,
+                        listing_hits=listing_hits,
+                        trending_rank=trending_rank,
+                        tvl_info=tvl_info,
+                    )
+            else:
+                verdict, score, reasoning = self._evaluate_deterministic(
                     symbol=norm_sym,
-                    math_probability=math_probability,
+                    base_coin=base_coin,
                     news_titles=news_titles,
                     community_titles=community_titles,
                     listing_hits=listing_hits,
                     trending_rank=trending_rank,
                     tvl_info=tvl_info,
-                    llm=llm_client,
                 )
-                source = "llm"
-            except Exception as exc:
-                logger.warning(
-                    "Catalyst LLM evaluation failed for %s (%s); "
-                    "using deterministic fallback",
-                    norm_sym,
-                    exc,
-                )
+        elif has_context:
+            llm_client = self._get_llm()
+            if llm_client is not None:
+                try:
+                    verdict, score, reasoning = await self._evaluate_with_llm(
+                        symbol=norm_sym,
+                        math_probability=math_probability,
+                        news_titles=news_titles,
+                        community_titles=community_titles,
+                        listing_hits=listing_hits,
+                        trending_rank=trending_rank,
+                        tvl_info=tvl_info,
+                        llm=llm_client,
+                    )
+                    source = "llm"
+                except Exception as exc:
+                    logger.warning(
+                        "Catalyst LLM evaluation failed for %s (%s); "
+                        "using deterministic fallback",
+                        norm_sym,
+                        exc,
+                    )
+                    verdict, score, reasoning = self._evaluate_deterministic(
+                        symbol=norm_sym,
+                        base_coin=base_coin,
+                        news_titles=news_titles,
+                        community_titles=community_titles,
+                        listing_hits=listing_hits,
+                        trending_rank=trending_rank,
+                        tvl_info=tvl_info,
+                    )
+            else:
                 verdict, score, reasoning = self._evaluate_deterministic(
                     symbol=norm_sym,
                     base_coin=base_coin,

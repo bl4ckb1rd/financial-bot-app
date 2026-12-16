@@ -18,6 +18,10 @@ from financial_bot.services.catalyst_analyzer import (
     _parse_rss_titles,
     _safe_dec,
 )
+from financial_bot.services.decisions_client import (
+    DecisionResponse,
+    DecisionUsage,
+)
 from financial_bot.services.storage import StorageService
 
 SAMPLE_RSS = """<?xml version="1.0" encoding="UTF-8"?>
@@ -268,6 +272,8 @@ async def test_global_feeds_and_deterministic_boost_veto_and_cache(
     # Project name lookup chooses top market_cap_rank match and caches it
     assert await svc._resolve_project_name("DATA") == "Data Network"
     assert await svc._resolve_project_name("DATA") == "Data Network"
+    data_eval = await svc.evaluate_symbol("DATA/USDT", Decimal("0.60"))
+    assert data_eval.symbol == "DATA/USDT"
 
     # 3. External client is not closed by svc.close()
     await svc.close()
@@ -452,4 +458,177 @@ async def test_llm_catalyst_evaluation_token_logging_and_fallback(
     neutral_res = await err_svc.evaluate_symbol("SOL/USDT", force=True)
     assert neutral_res.verdict == CatalystVerdict.NEUTRAL
     await err_client.aclose()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_catalyst_evaluation_override_and_fallback(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    """Verify gpt-6-luna Decisions API rubric scoring, cost log, & fallback."""
+    cfg = test_settings.model_copy(
+        update={
+            "DB_PATH": str(tmp_path / "cat_dec.db"),
+            "OPENAI_API_KEY": "sk-test-decisions",
+            "LLM_PROVIDER": "chat",
+            "CATALYST_LLM_PROVIDER": "decisions",
+        }
+    )
+    storage = StorageService(settings=cfg)
+    routes: dict[str, tuple[int, Any]] = {
+        "v5/announcements": (500, "err"),
+        "coingecko.com": (500, "err"),
+        "api.llama.fi/protocols": (
+            200,
+            [
+                {
+                    "symbol": "AAVE",
+                    "tvl": 12000000000,
+                    "change_1d": 5.5,
+                    "change_7d": 12.0,
+                    "category": "Lending",
+                }
+            ],
+        ),
+        "api.llama.fi/v2/chains": (200, []),
+        "news.google.com/rss/search": (200, SAMPLE_RSS),
+        "hn.algolia.com": (
+            200,
+            {
+                "hits": [
+                    {"title": f"AAVE governance vote #{i}"} for i in range(6)
+                ]
+            },
+        ),
+    }
+    client = httpx.AsyncClient(transport=_build_mock_transport(routes))
+
+    raw_answers = [
+        {
+            "name": "verdict",
+            "type": "choice",
+            "choice": "boost",
+            "confidence": 0.91,
+        },
+        {
+            "name": "catalyst_score",
+            "type": "score",
+            "score": 2.2,
+        },
+        {
+            "name": "primary_driver",
+            "type": "choice",
+            "choice": "PROTOCOL_UPGRADE_OR_PARTNERSHIP",
+            "confidence": 0.88,
+        },
+    ]
+    dec_resp = DecisionResponse(
+        model="gpt-6-luna",
+        answers={a["name"]: a for a in raw_answers},
+        raw_answers=raw_answers,
+        usage=DecisionUsage(
+            input_tokens=600,
+            output_tokens=0,
+            cached_tokens=450,
+        ),
+    )
+    mock_dec = MagicMock()
+    mock_dec.create_decision = AsyncMock(return_value=dec_resp)
+
+    svc = CatalystAnalyzerService(
+        settings=cfg,
+        http_client=client,
+        storage=storage,
+        decisions_client=mock_dec,
+    )
+    assert svc._effective_provider() == "decisions"
+
+    res = await svc.evaluate_symbol("AAVE/USDT", Decimal("0.60"))
+    assert res.source == "decisions"
+    assert res.verdict == CatalystVerdict.BOOST
+    # Rubric score 2.2 -> 0.10 clamped up to 0.30 for BOOST coherence
+    assert res.catalyst_score == Decimal("0.30")
+    assert "gpt-6-luna" in res.reasoning
+    assert "PROTOCOL_UPGRADE_OR_PARTNERSHIP" in res.reasoning
+
+    summary = storage.get_token_usage_summary()
+    assert summary.all_time.request_count == 1
+    assert summary.all_time.total_tokens == 600
+    assert summary.all_time.completion_tokens == 0
+
+    # VETO score clamping + storage error safety
+    veto_answers = [
+        {"name": "verdict", "type": "choice", "choice": "veto"},
+        {"name": "catalyst_score", "type": "score", "score": 1.8},
+        {
+            "name": "primary_driver",
+            "type": "choice",
+            "choice": "TOKEN_UNLOCK_OR_WHALE_DUMP",
+        },
+    ]
+    mock_dec.create_decision = AsyncMock(
+        return_value=DecisionResponse(
+            model="gpt-6-luna",
+            answers={a["name"]: a for a in veto_answers},
+            raw_answers=veto_answers,
+            usage=DecisionUsage(input_tokens=400),
+        )
+    )
+    bad_store = MagicMock()
+    bad_store.record_token_usage.side_effect = RuntimeError("db err")
+    svc.storage = bad_store
+    veto_res = await svc.evaluate_symbol(
+        "AAVE/USDT", Decimal("0.60"), force=True
+    )
+    assert veto_res.verdict == CatalystVerdict.VETO
+    assert veto_res.catalyst_score == Decimal("-0.50")
+
+    # Missing answers -> fallback to deterministic; storage=None path
+    svc.storage = None
+    svc._record_decisions_usage(dec_resp, "p", "r")
+    mock_dec.create_decision = AsyncMock(
+        return_value=DecisionResponse(
+            model="gpt-6-luna",
+            answers={},
+            raw_answers=[],
+            usage=DecisionUsage(),
+        )
+    )
+    fb = await svc.evaluate_symbol("AAVE/USDT", Decimal("0.60"), force=True)
+    assert fb.source == "deterministic"
+
+    # Lazy _get_decisions_client + provider overrides + no-API-key fallback
+    lazy_dec = CatalystAnalyzerService(
+        settings=cfg.model_copy(
+            update={
+                "LLM_PROVIDER": "decisions",
+                "CATALYST_LLM_PROVIDER": "inherit",
+            }
+        )
+    )
+    assert lazy_dec._effective_provider() == "decisions"
+    assert lazy_dec._get_decisions_client() is not None
+
+    chat_override = CatalystAnalyzerService(
+        settings=cfg.model_copy(
+            update={
+                "LLM_PROVIDER": "decisions",
+                "CATALYST_LLM_PROVIDER": "chat",
+            }
+        )
+    )
+    assert chat_override._effective_provider() == "chat"
+
+    nokey_dec = CatalystAnalyzerService(
+        settings=cfg.model_copy(
+            update={
+                "OPENAI_API_KEY": "",
+                "LLM_PROVIDER": "decisions",
+                "CATALYST_LLM_PROVIDER": "inherit",
+            }
+        ),
+        http_client=client,
+    )
+    nokey_res = await nokey_dec.evaluate_symbol("AAVE/USDT", force=True)
+    assert nokey_res.source == "deterministic"
     await client.aclose()

@@ -230,6 +230,13 @@ class Settings(BaseSettings):
             "'decisions' (POST /v1/decisions with gpt-6-luna)"
         ),
     )
+    CATALYST_LLM_PROVIDER: Literal["inherit", "chat", "decisions"] = Field(
+        default="inherit",
+        description=(
+            "Stage-2 catalyst backend override: 'inherit' (uses LLM_PROVIDER),"
+            " 'chat', or 'decisions'"
+        ),
+    )
     LLM_MODEL: str = Field(
         default="gpt-4o-mini",
         description="Language model for chat-based sentiment/asset scoring",
