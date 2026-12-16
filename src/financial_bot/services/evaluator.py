@@ -21,6 +21,11 @@ from financial_bot.domain.models import (
     SentimentClassification,
 )
 from financial_bot.domain.tokens import TokenUsageRecord, calculate_token_cost
+from financial_bot.services.decisions_client import (
+    DecisionResponse,
+    OpenAIDecisionsClient,
+    normalize_rubric_score,
+)
 from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.sentiment import SentimentService
 
@@ -52,12 +57,14 @@ class AssetEvaluatorService:
         sentiment_service: SentimentService,
         llm: Any | None = None,
         storage: Any | None = None,
+        decisions_client: OpenAIDecisionsClient | None = None,
     ) -> None:
         self.settings = settings
         self.exchange = exchange
         self.sentiment_service = sentiment_service
         self._llm = llm
         self.storage = storage
+        self._decisions_client = decisions_client
 
     def _get_llm(self) -> Any:
         if self._llm is None and self.settings.OPENAI_API_KEY:
@@ -74,6 +81,15 @@ class AssetEvaluatorService:
                 logger.warning("Could not initialize ChatOpenAI: %s", exc)
                 self._llm = None
         return self._llm
+
+    def _get_decisions_client(self) -> OpenAIDecisionsClient | None:
+        """Lazily initialize OpenAI Decisions client (gpt-6-luna only)."""
+        if self._decisions_client is None and self.settings.OPENAI_API_KEY:
+            self._decisions_client = OpenAIDecisionsClient(
+                api_key=self.settings.OPENAI_API_KEY,
+                base_url=self.settings.DECISIONS_API_BASE_URL,
+            )
+        return self._decisions_client
 
     async def evaluate_assets(
         self,
@@ -100,28 +116,53 @@ class AssetEvaluatorService:
         macro_sentiment = await self.sentiment_service.get_latest_sentiment()
         headlines = await self.sentiment_service.fetch_headlines()
 
-        llm_client = self._get_llm()
         evaluations: list[CoinEvaluation] = []
 
-        if llm_client is not None:
-            try:
-                evaluations = await self._evaluate_with_llm(
-                    target_symbols,
-                    market_stats,
-                    headlines[:15],
-                    llm_client,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "LLM asset evaluation failed (%s), using rule-based", exc
-                )
+        if self.settings.LLM_PROVIDER == "decisions":
+            decisions_client = self._get_decisions_client()
+            if decisions_client is not None:
+                try:
+                    evaluations = await self._evaluate_with_decisions(
+                        target_symbols,
+                        market_stats,
+                        headlines[:15],
+                        decisions_client,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Decisions API asset evaluation failed (%s), "
+                        "using rule-based",
+                        exc,
+                    )
+                    evaluations = self._evaluate_deterministic(
+                        target_symbols, market_stats, macro_sentiment.score
+                    )
+            else:
                 evaluations = self._evaluate_deterministic(
                     target_symbols, market_stats, macro_sentiment.score
                 )
         else:
-            evaluations = self._evaluate_deterministic(
-                target_symbols, market_stats, macro_sentiment.score
-            )
+            llm_client = self._get_llm()
+            if llm_client is not None:
+                try:
+                    evaluations = await self._evaluate_with_llm(
+                        target_symbols,
+                        market_stats,
+                        headlines[:15],
+                        llm_client,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "LLM asset evaluation failed (%s), using rule-based",
+                        exc,
+                    )
+                    evaluations = self._evaluate_deterministic(
+                        target_symbols, market_stats, macro_sentiment.score
+                    )
+            else:
+                evaluations = self._evaluate_deterministic(
+                    target_symbols, market_stats, macro_sentiment.score
+                )
 
         # Sort descending by score
         evaluations.sort(key=lambda e: e.score, reverse=True)
@@ -327,6 +368,225 @@ class AssetEvaluatorService:
             )
 
         return evals
+
+    async def _evaluate_with_decisions(
+        self,
+        symbols: list[str],
+        market_stats: dict[str, dict[str, Decimal]],
+        headlines: list[str],
+        client: OpenAIDecisionsClient,
+    ) -> list[CoinEvaluation]:
+        """Evaluate and rank candidates using OpenAI Decisions (gpt-6-luna)."""
+        stats_summary = {
+            sym: {k: str(v) for k, v in stats.items()}
+            for sym, stats in market_stats.items()
+        }
+        evidence = {
+            "symbols": symbols,
+            "market_stats_24h": stats_summary,
+            "headlines": headlines,
+        }
+        input_data: list[dict[str, Any]] = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": (
+                            "Evaluate spot cryptocurrency pairs for spot "
+                            "grid trading suitability using the 24h market "
+                            "stats and recent macro crypto headlines."
+                        ),
+                    },
+                    {
+                        "type": "input_json",
+                        "data": evidence,
+                    },
+                ],
+            }
+        ]
+
+        questions: list[dict[str, Any]] = []
+        for sym in symbols:
+            questions.append(
+                {
+                    "type": "score",
+                    "name": f"score__{sym}",
+                    "instructions": (
+                        f"Rate {sym} for spot grid trading suitability "
+                        f"based on its 24h stats and macro headlines."
+                    ),
+                    "levels": [
+                        {
+                            "label": "Strongly Avoid",
+                            "description": (
+                                "Severe bearish risk, crash momentum, or "
+                                "poor liquidity."
+                            ),
+                        },
+                        {
+                            "label": "Unfavorable",
+                            "description": (
+                                "Weak momentum or elevated downside risk."
+                            ),
+                        },
+                        {
+                            "label": "Neutral",
+                            "description": (
+                                "Average conditions without clear edge."
+                            ),
+                        },
+                        {
+                            "label": "Favorable",
+                            "description": (
+                                "Healthy liquidity, moderate volatility, "
+                                "and constructive momentum."
+                            ),
+                        },
+                        {
+                            "label": "Optimal",
+                            "description": (
+                                "Ideal grid volatility, strong liquidity, "
+                                "and bullish tailwinds."
+                            ),
+                        },
+                    ],
+                }
+            )
+            questions.append(
+                {
+                    "type": "choice",
+                    "name": f"sentiment__{sym}",
+                    "instructions": (
+                        f"Classify the short-term spot market sentiment "
+                        f"for {sym}."
+                    ),
+                    "choices": [
+                        {
+                            "value": "BULLISH",
+                            "description": "Positive momentum or catalysts.",
+                        },
+                        {
+                            "value": "NEUTRAL",
+                            "description": "Sideways or balanced signals.",
+                        },
+                        {
+                            "value": "BEARISH",
+                            "description": "Downside pressure or risk.",
+                        },
+                    ],
+                }
+            )
+
+        decision_resp = await client.create_decision(
+            input_data=input_data,
+            questions=questions,
+        )
+
+        evals: list[CoinEvaluation] = []
+        valid_count = 0
+        for sym in symbols:
+            stats = market_stats.get(sym, {})
+            price = stats.get("last_price", Decimal("100.00"))
+            vol_usd = stats.get("volume_24h_usd", Decimal("100000.00"))
+            chg_pct = stats.get("price_change_24h_pct", Decimal("0.00"))
+            volat = stats.get("volatility_24h_pct", Decimal("3.00"))
+
+            score_ans = decision_resp.answers.get(f"score__{sym}")
+            sent_ans = decision_resp.answers.get(f"sentiment__{sym}")
+
+            if (
+                score_ans
+                and sent_ans
+                and score_ans.get("type") == "score"
+                and sent_ans.get("type") == "choice"
+            ):
+                valid_count += 1
+                score_dec = normalize_rubric_score(
+                    score_ans["score"], num_levels=5
+                )
+                sentiment = SentimentClassification(str(sent_ans["choice"]))
+                conf_pct = (
+                    Decimal(str(sent_ans.get("confidence", 0)))
+                    * Decimal("100")
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                reason = (
+                    f"Decisions ({decision_resp.model}): {sentiment.value} "
+                    f"({conf_pct}% conf), score {score_dec} | "
+                    f"24h: {chg_pct}%, vol {volat}%"
+                )
+            else:
+                score_dec = Decimal("0.00")
+                sentiment = SentimentClassification.NEUTRAL
+                reason = "Default neutral evaluation (Decisions unavailable)"
+
+            evals.append(
+                CoinEvaluation(
+                    symbol=sym,
+                    score=score_dec,
+                    sentiment=sentiment,
+                    volatility_24h_pct=volat,
+                    volume_24h_usd=vol_usd,
+                    price_change_24h_pct=chg_pct,
+                    last_price=price,
+                    recommended_allocation_pct=Decimal("0.00"),
+                    reasoning=reason,
+                )
+            )
+
+        if valid_count == 0:
+            raise ValueError(
+                "Decisions API returned no valid asset evaluations"
+            )
+
+        self._record_decisions_usage(
+            decision_resp=decision_resp,
+            prompt_text=json.dumps(evidence),
+            response_text=json.dumps(decision_resp.raw_answers),
+        )
+        return evals
+
+    def _record_decisions_usage(
+        self,
+        decision_resp: DecisionResponse,
+        prompt_text: str,
+        response_text: str,
+    ) -> None:
+        """Persist token usage metrics from an OpenAI Decisions response."""
+        if self.storage is None:
+            return
+        try:
+            usage = decision_resp.usage
+            cost = calculate_token_cost(
+                model=decision_resp.model,
+                prompt_tokens=usage.input_tokens,
+                completion_tokens=usage.output_tokens,
+                cached_tokens=usage.cached_tokens,
+            )
+            record = TokenUsageRecord(
+                timestamp=datetime.now(UTC).isoformat(),
+                caller="market_intelligence",
+                model=decision_resp.model,
+                prompt_tokens=usage.input_tokens,
+                completion_tokens=usage.output_tokens,
+                total_tokens=usage.total_tokens,
+                cost_usd=cost,
+                prompt_preview=(
+                    prompt_text[:250] + "..."
+                    if len(prompt_text) > 250
+                    else prompt_text
+                ),
+                response_preview=(
+                    response_text[:250] + "..."
+                    if len(response_text) > 250
+                    else response_text
+                ),
+            )
+            self.storage.record_token_usage(record)
+        except Exception as exc:
+            logger.warning(
+                "Failed to record Decisions evaluator token usage: %s", exc
+            )
 
     def _record_llm_usage(
         self,
