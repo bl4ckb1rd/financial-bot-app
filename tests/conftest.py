@@ -23,6 +23,7 @@ def test_settings() -> Settings:
     return Settings(
         API_KEY="test_key",
         API_SECRET="test_secret",
+        OPENAI_API_KEY="",
         SYMBOL="LTC/USDT",
         BASE_CURRENCY="LTC",
         QUOTE_CURRENCY="USDT",
