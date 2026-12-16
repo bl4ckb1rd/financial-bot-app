@@ -219,6 +219,7 @@ class BreakoutSignal(BaseModel):
     expected_slippage_bps: Decimal
     turnover_24h_usd: Decimal
     is_actionable: bool
+    size_multiplier: Decimal = Field(default=Decimal("1.00"))
     rejection_reasons: list[str] = Field(default_factory=list)
 
 

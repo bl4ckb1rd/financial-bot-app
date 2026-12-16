@@ -204,13 +204,16 @@ class BreakoutTradeManager:
         stop_dist_pct = max(
             Decimal("0.015"), (entry - signal.stop_loss) / entry
         )
-        max_risk_usd = capital * self.settings.BREAKOUT_RISK_PER_TRADE_PCT
+        size_mult = max(DEC_ZERO, min(DEC_ONE, signal.size_multiplier))
+        max_risk_usd = (
+            capital * self.settings.BREAKOUT_RISK_PER_TRADE_PCT * size_mult
+        )
         risk_capped_notional = max_risk_usd / stop_dist_pct
 
         target_notional = min(
-            base_slot * conf_mult,
+            base_slot * conf_mult * size_mult,
             risk_capped_notional,
-            max_single,
+            max_single * size_mult,
             available_quote_usd,
         )
         if target_notional < min_notional:
@@ -715,6 +718,7 @@ class BreakoutTradeManager:
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             new_prob = max(Decimal("0.0000"), min(Decimal("1.0000"), adj_prob))
             sig.probability = new_prob
+            sig.size_multiplier = Decimal("1.00")
 
             reasons: list[str] = []
             if assessment.verdict == CatalystVerdict.VETO:
@@ -729,7 +733,18 @@ class BreakoutTradeManager:
                 and self.settings.BREAKOUT_REQUIRE_CATALYST_IN_BEAR
                 and assessment.verdict != CatalystVerdict.BOOST
             ):
-                reasons.append("bear_regime_requires_catalyst")
+                bypass_floor = (
+                    self.settings.BREAKOUT_BEAR_BYPASS_MIN_PROBABILITY
+                )
+                if (
+                    assessment.verdict != CatalystVerdict.VETO
+                    and new_prob >= bypass_floor
+                ):
+                    sig.size_multiplier = (
+                        self.settings.BREAKOUT_BEAR_BYPASS_SIZE_MULTIPLIER
+                    )
+                else:
+                    reasons.append("bear_regime_requires_catalyst")
 
             sig.rejection_reasons = reasons
             sig.is_actionable = len(reasons) == 0

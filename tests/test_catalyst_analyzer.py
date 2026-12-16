@@ -13,6 +13,7 @@ from financial_bot.config import Settings
 from financial_bot.domain.breakout import CatalystVerdict
 from financial_bot.services.catalyst_analyzer import (
     CatalystAnalyzerService,
+    _is_relevant_asset_title,
     _matches_token,
     _parse_rss_titles,
     _safe_dec,
@@ -70,6 +71,71 @@ def test_helper_parsers_and_token_matching() -> None:
     assert len(titles) == 2
     assert "AAVE mainnet V4 upgrade" in titles[0]
 
+    # Ambiguous English homonym filtering (DATA, CAP) vs valid asset headlines
+    assert _is_relevant_asset_title("", "DATA") is False
+    assert (
+        _is_relevant_asset_title(
+            "Trezor Data Breach Hits 114,133 Customers - TradingView",
+            "DATA",
+            "Data Network",
+        )
+        is False
+    )
+    assert (
+        _is_relevant_asset_title(
+            "Crypto Hacks Jump 210% to Reach Record $9B - PYMNTS",
+            "DATA",
+            "Data Network",
+        )
+        is False
+    )
+    assert (
+        _is_relevant_asset_title(
+            "KINGSTON CONSIDERS MORATORIUM ON DATA CENTERS",
+            "DATA",
+            "Data Network",
+        )
+        is False
+    )
+    assert (
+        _is_relevant_asset_title(
+            "DATA Moves +9.1% With RVOL Surge - CoinMarketCap",
+            "DATA",
+            "Data Network",
+        )
+        is True
+    )
+    assert (
+        _is_relevant_asset_title(
+            "Data Network unveils decentralized stream upgrade",
+            "DATA",
+            "Data Network",
+        )
+        is True
+    )
+    assert (
+        _is_relevant_asset_title(
+            "Coinbase Raises Bitcoin-Backed Loan Cap to $15M - The Defiant",
+            "CAP",
+            "Cap",
+        )
+        is False
+    )
+    assert (
+        _is_relevant_asset_title(
+            "$CAP Surges 35% on Bybit Spot Volume", "CAP", "Cap"
+        )
+        is True
+    )
+    assert (
+        _is_relevant_asset_title(
+            "Starknet (STRK) Falls 40% Ahead of 127M Token Unlock",
+            "STRK",
+            "Starknet",
+        )
+        is True
+    )
+
 
 @pytest.mark.asyncio
 async def test_global_feeds_and_deterministic_boost_veto_and_cache(
@@ -100,7 +166,7 @@ async def test_global_feeds_and_deterministic_boost_veto_and_cache(
             200,
             {
                 "coins": [
-                    {"item": {"symbol": "aave"}},
+                    {"item": {"symbol": "aave", "name": "Aave"}},
                     *[{"item": {"symbol": f"c{i}"}} for i in range(2, 10)],
                     {"item": {"symbol": "late"}},
                 ],
@@ -108,6 +174,28 @@ async def test_global_feeds_and_deterministic_boost_veto_and_cache(
                     {"name": "DeFi Lending", "market_cap_1h_change": 2.4},
                     {"name": "Dumping Memes", "market_cap_1h_change": -3.1},
                 ],
+            },
+        ),
+        "coingecko.com/api/v3/search?": (
+            200,
+            {
+                "coins": [
+                    {
+                        "symbol": "DATA",
+                        "name": "Streamr",
+                        "market_cap_rank": 900,
+                    },
+                    {
+                        "symbol": "DATA",
+                        "name": "Data Network",
+                        "market_cap_rank": 600,
+                    },
+                    {
+                        "symbol": "OTHER",
+                        "name": "Other",
+                        "market_cap_rank": 10,
+                    },
+                ]
             },
         ),
         "api.llama.fi/protocols": (
@@ -176,6 +264,10 @@ async def test_global_feeds_and_deterministic_boost_veto_and_cache(
     assert dead.verdict == CatalystVerdict.VETO
     assert dead.probability_adjustment == Decimal("-0.5000")
     assert "Bybit delisting notice matched" in dead.reasoning
+
+    # Project name lookup chooses top market_cap_rank match and caches it
+    assert await svc._resolve_project_name("DATA") == "Data Network"
+    assert await svc._resolve_project_name("DATA") == "Data Network"
 
     # 3. External client is not closed by svc.close()
     await svc.close()

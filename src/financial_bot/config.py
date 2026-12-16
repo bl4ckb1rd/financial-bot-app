@@ -135,6 +135,14 @@ class Settings(BaseSettings):
         default=True,
         description="Require catalyst verdict=boost when BTC 3-MA regime=0%",
     )
+    BREAKOUT_BEAR_BYPASS_MIN_PROBABILITY: Decimal = Field(
+        default=Decimal("0.72"),
+        description="Min non-vetoed probability allowed in BTC 0% bear regime",
+    )
+    BREAKOUT_BEAR_BYPASS_SIZE_MULTIPLIER: Decimal = Field(
+        default=Decimal("0.50"),
+        description="Position size multiplier for neutral bear-regime entries",
+    )
     GRID_MA_REGIME_ENABLED: bool = Field(
         default=True,
         description="Scale spot grid capital by 50/150/200 daily MA regime",

@@ -71,6 +71,53 @@ EUPHORIA_TRAP_KEYWORDS: tuple[str, ...] = (
     "parabolic",
 )
 
+AMBIGUOUS_ENGLISH_TICKERS: frozenset[str] = frozenset(
+    {
+        "ACT",
+        "AI",
+        "AMP",
+        "AR",
+        "BASE",
+        "BEAM",
+        "BLAST",
+        "CAP",
+        "CORE",
+        "DATA",
+        "FLOW",
+        "FUN",
+        "GAS",
+        "GRASS",
+        "HIGH",
+        "HOT",
+        "HYPE",
+        "ID",
+        "IO",
+        "KEY",
+        "LINK",
+        "LOW",
+        "MAGIC",
+        "MEME",
+        "MODE",
+        "MOVE",
+        "NEAR",
+        "OM",
+        "ONE",
+        "OP",
+        "OPEN",
+        "PEOPLE",
+        "RARE",
+        "REAL",
+        "SAFE",
+        "SC",
+        "SCROLL",
+        "SUN",
+        "SUPER",
+        "TIME",
+        "TRUMP",
+        "WIN",
+    }
+)
+
 
 class LLMCatalystOutput(BaseModel):
     """Structured LLM assessment for an altcoin breakout candidate."""
@@ -97,6 +144,47 @@ def _matches_token(text: str, base_coin: str) -> bool:
     escaped = re.escape(base_coin.upper())
     pattern = rf"(?<![A-Z0-9]){escaped}(?:USDT|USD)?(?![A-Z0-9])"
     return re.search(pattern, text.upper()) is not None
+
+
+def _is_relevant_asset_title(
+    title: str,
+    base_coin: str,
+    project_name: str = "",
+) -> bool:
+    """Verify a headline refers to the crypto asset, not an English homonym."""
+    if not title or not base_coin:
+        return False
+    body = title.rsplit(" - ", 1)[0] if " - " in title else title
+    sym = base_coin.upper().strip()
+    esc = re.escape(sym)
+
+    # 1. Explicit ticker notation: $SYM, (SYM), [SYM], SYMUSDT, SYM/USD(T)
+    explicit_pat = (
+        rf"(?:\${esc}(?![A-Za-z0-9])"
+        rf"|\({esc}\)"
+        rf"|\[{esc}\]"
+        rf"|(?<![A-Za-z0-9]){esc}[-/]?USDT?(?![A-Za-z0-9]))"
+    )
+    if re.search(explicit_pat, body, flags=re.IGNORECASE) is not None:
+        return True
+
+    # 2. Distinct resolved project name (e.g. "Starknet", "Data Network")
+    clean_name = project_name.strip()
+    if clean_name and clean_name.upper() != sym:
+        name_pat = rf"(?<![A-Za-z0-9]){re.escape(clean_name)}(?![A-Za-z0-9])"
+        if re.search(name_pat, body, flags=re.IGNORECASE) is not None:
+            return True
+
+    # 3. Bare ticker word: require exact ALL-CAPS in mixed-case titles for
+    #    common English words (e.g. DATA vs "Customer Data", CAP vs "Loan Cap")
+    if sym in AMBIGUOUS_ENGLISH_TICKERS:
+        has_lower = any(ch.islower() for ch in body)
+        if not has_lower:
+            return False
+        exact_caps = rf"(?<![A-Za-z0-9]){esc}(?![A-Za-z0-9])"
+        return re.search(exact_caps, body) is not None
+
+    return _matches_token(body, sym)
 
 
 def _parse_rss_titles(xml_text: str, max_items: int = 8) -> list[str]:
@@ -145,6 +233,7 @@ class CatalystAnalyzerService:
         self._trending_ranks: dict[str, int] = {}
         self._trending_categories: list[str] = []
         self._tvl_map: dict[str, dict[str, Any]] = {}
+        self._coin_names: dict[str, str] = {}
         self._symbol_cache: dict[str, tuple[float, CatalystAssessment]] = {}
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -250,8 +339,11 @@ class CatalystAnalyzerService:
             for idx, entry in enumerate(payload.get("coins", []), start=1):
                 item = entry.get("item", {}) or {}
                 sym = str(item.get("symbol", "")).upper().strip()
+                cname = str(item.get("name", "")).strip()
                 if sym and sym not in ranks:
                     ranks[sym] = idx
+                    if cname:
+                        self._coin_names.setdefault(sym, cname)
 
             cats: list[str] = []
             for cat in payload.get("categories", [])[:6]:
@@ -335,16 +427,58 @@ class CatalystAnalyzerService:
         except Exception as exc:
             logger.debug("DefiLlama TVL refresh failed: %s", exc)
 
+    async def _resolve_project_name(self, base_coin: str) -> str:
+        """Resolve canonical project name for `base_coin` via CoinGecko."""
+        sym = base_coin.upper().strip()
+        if sym in self._coin_names:
+            return self._coin_names[sym]
+
+        client = self._get_client()
+        resolved = ""
+        try:
+            resp = await client.get(
+                "https://api.coingecko.com/api/v3/search",
+                params={"query": sym},
+            )
+            if resp.status_code == 200:
+                matches: list[tuple[int, str]] = []
+                for item in resp.json().get("coins", []):
+                    c_sym = str(item.get("symbol") or "").upper().strip()
+                    c_name = str(item.get("name") or "").strip()
+                    if c_sym != sym or not c_name:
+                        continue
+                    raw_rank = item.get("market_cap_rank")
+                    rank = int(raw_rank) if raw_rank is not None else 999_999
+                    matches.append((rank, c_name))
+                if matches:
+                    matches.sort(key=lambda pair: pair[0])
+                    resolved = matches[0][1]
+        except Exception as exc:
+            logger.debug("CoinGecko name lookup (%s) skipped: %s", sym, exc)
+
+        self._coin_names[sym] = resolved
+        return resolved
+
     async def _fetch_coin_news_and_community(
-        self, base_coin: str
+        self,
+        base_coin: str,
+        project_name: str = "",
     ) -> tuple[list[str], list[str]]:
         """Fetch 48h coin news RSS + Reddit/HackerNews community threads."""
         client = self._get_client()
-        q_news = urllib.parse.quote(f"{base_coin} crypto when:2d")
+        clean_name = project_name.strip()
+        if clean_name and clean_name.upper() != base_coin.upper():
+            asset_term = f'"{clean_name}" OR {base_coin}'
+            hn_term = f"{clean_name} {base_coin}"
+        else:
+            asset_term = f"{base_coin} crypto"
+            hn_term = f"{base_coin} crypto"
+
+        q_news = urllib.parse.quote(f"({asset_term}) crypto when:2d")
         q_reddit = urllib.parse.quote(
-            f"site:reddit.com {base_coin} crypto when:2d"
+            f"site:reddit.com ({asset_term}) crypto when:2d"
         )
-        q_hn = urllib.parse.quote(f"{base_coin} crypto")
+        q_hn = urllib.parse.quote(hn_term)
         since_unix = int(time.time()) - 172_800
 
         news_url = (
@@ -358,7 +492,7 @@ class CatalystAnalyzerService:
         hn_url = (
             f"https://hn.algolia.com/api/v1/search_by_date?query={q_hn}"
             f"&tags=story&numericFilters=created_at_i>{since_unix}"
-            f"&hitsPerPage=4"
+            f"&hitsPerPage=10"
         )
 
         news_titles: list[str] = []
@@ -375,24 +509,39 @@ class CatalystAnalyzerService:
             isinstance(results[0], httpx.Response)
             and results[0].status_code == 200
         ):
-            news_titles = _parse_rss_titles(results[0].text, max_items=8)
+            raw_news = _parse_rss_titles(results[0].text, max_items=40)
+            news_titles = [
+                t
+                for t in raw_news
+                if _is_relevant_asset_title(t, base_coin, clean_name)
+            ][:8]
 
         if (
             isinstance(results[1], httpx.Response)
             and results[1].status_code == 200
         ):
-            for t in _parse_rss_titles(results[1].text, max_items=5):
-                community_titles.append(f"[Reddit] {t}")
+            raw_reddit = _parse_rss_titles(results[1].text, max_items=25)
+            for t in raw_reddit:
+                if _is_relevant_asset_title(t, base_coin, clean_name):
+                    community_titles.append(f"[Reddit] {t}")
+                    if len(community_titles) >= 5:
+                        break
 
         if (
             isinstance(results[2], httpx.Response)
             and results[2].status_code == 200
         ):
             try:
-                for hit in results[2].json().get("hits", [])[:4]:
+                hn_added = 0
+                for hit in results[2].json().get("hits", [])[:10]:
                     title = str(hit.get("title") or "").strip()
-                    if title:
+                    if title and _is_relevant_asset_title(
+                        title, base_coin, clean_name
+                    ):
                         community_titles.append(f"[HN] {title}")
+                        hn_added += 1
+                        if hn_added >= 4:
+                            break
             except Exception:
                 pass
 
@@ -545,11 +694,12 @@ class CatalystAnalyzerService:
             f"Rules:\n"
             f"1. Return verdict='veto' (score -1.0 to -0.5) if there is any "
             f"hack, exploit, delisting, regulatory lawsuit, unlock dump, "
-            f"or obvious late-stage retail hype trap.\n"
-            f"2. Return verdict='boost' (score +0.30 to +1.0) ONLY if there "
-            f"is a genuine fundamental catalyst, exchange event, narrative "
-            f"sector rotation, or real on-chain TVL inflow supporting a "
-            f"multi-hour/multi-day expansion.\n"
+            f"whale liquidity drain, or obvious hype trap specifically "
+            f"affecting this asset.\n"
+            f"2. Return verdict='boost' (score +0.30 to +1.0) if there is a "
+            f"positive catalyst, exchange listing/promo, top-10 CoinGecko "
+            f"trending momentum with constructive news, or real on-chain TVL "
+            f"inflow supporting a multi-hour/multi-day expansion.\n"
             f"3. Otherwise return verdict='neutral' (score -0.20 to +0.25).\n"
             f"{parser.get_format_instructions()}"
         )
@@ -640,10 +790,13 @@ class CatalystAnalyzerService:
                 return cached_val
 
         await self.refresh_global_feeds(force=force)
+        project_name = await self._resolve_project_name(base_coin)
         (
             news_titles,
             community_titles,
-        ) = await self._fetch_coin_news_and_community(base_coin)
+        ) = await self._fetch_coin_news_and_community(
+            base_coin, project_name=project_name
+        )
 
         delisting_hits = [
             t for t in self._delisting_titles if _matches_token(t, base_coin)
