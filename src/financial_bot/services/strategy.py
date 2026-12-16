@@ -127,6 +127,11 @@ class GridStrategyService:
                     )
                 )
         else:
+            if (
+                not self.settings.DRY_RUN
+                and await self._adopt_live_open_orders()
+            ):
+                return
             await self.setup_grid(ticker.last)
 
     async def _reconcile_on_start(self) -> None:
@@ -186,7 +191,7 @@ class GridStrategyService:
                     execution_status="SUCCESS",
                 )
             )
-            self.storage.clear_active_orders()
+            self.storage.clear_active_orders(self.symbol)
 
         self.active_orders.clear()
         for level in self.grid_levels:
@@ -360,15 +365,45 @@ class GridStrategyService:
         else:
             open_orders = await self.exchange.fetch_open_orders(self.symbol)
             open_ids = {o.id for o in open_orders}
+            if not self.active_orders and open_orders:
+                await self._adopt_live_open_orders(open_orders=open_orders)
             for order_id, order in list(self.active_orders.items()):
                 if order_id not in open_ids:
+                    fetched = await self.exchange.fetch_order(
+                        order_id, self.symbol
+                    )
+                    if (
+                        isinstance(fetched, Order)
+                        and fetched.status == OrderStatus.CANCELED
+                    ):
+                        logger.info(
+                            "Order %s %s on exchange; removing.",
+                            order_id,
+                            fetched.status.value,
+                        )
+                        del self.active_orders[order_id]
+                        if self.storage is not None:
+                            self.storage.delete_order(order_id)
+                        for lvl in self.grid_levels:
+                            if lvl.active_order_id == order_id:
+                                lvl.active_order_id = None
+                        continue
+
                     order.status = OrderStatus.CLOSED
-                    order.filled = order.amount
+                    order.filled = (
+                        fetched.filled
+                        if isinstance(fetched, Order)
+                        and fetched.filled > Decimal("0")
+                        else order.amount
+                    )
                     order.remaining = Decimal("0.0")
                     await self._handle_order_fill(order)
 
         # 2. Self-healing: deploy grid if strategy is idle with 0 orders
         if not self.active_orders and self.capital > Decimal("0"):
+            if not self.settings.DRY_RUN:
+                if await self._adopt_live_open_orders():
+                    return
             sentiment = await self.sentiment_service.get_latest_sentiment()
             allow_buys = not (
                 sentiment.risk_level == RiskLevel.HIGH
@@ -417,7 +452,7 @@ class GridStrategyService:
                 for lvl in self.grid_levels:
                     lvl.active_order_id = None
                 if self.storage is not None:
-                    self.storage.clear_active_orders()
+                    self.storage.clear_active_orders(self.symbol)
                 await self.setup_grid(ticker.last)
                 return
 
@@ -557,3 +592,69 @@ class GridStrategyService:
             self.storage.save_state(state)
 
         return state
+
+    async def _adopt_live_open_orders(
+        self, open_orders: list[Order] | None = None
+    ) -> bool:
+        """Adopt existing exchange open orders when local state is empty."""
+        if self.settings.DRY_RUN:
+            return False
+
+        orders = (
+            open_orders
+            if open_orders is not None
+            else await self.exchange.fetch_open_orders(self.symbol)
+        )
+        if not orders:
+            return False
+
+        spread = max(Decimal("0.015"), self.grid_spread_pct)
+        step_pct = max(
+            Decimal("0.015"),
+            spread / Decimal(str(max(1, self.grid_num_levels))),
+        )
+        for order in orders:
+            self.active_orders[order.id] = order
+            if self.storage is not None:
+                self.storage.save_order(order)
+
+            matched = any(
+                lvl.active_order_id == order.id for lvl in self.grid_levels
+            )
+            if not matched:
+                buy_p = (
+                    order.price
+                    if order.side == OrderSide.BUY
+                    else quantize_price(
+                        order.price / (Decimal("1.0") + step_pct),
+                        self.tick_size,
+                    )
+                )
+                sell_p = (
+                    order.price
+                    if order.side == OrderSide.SELL
+                    else quantize_price(
+                        order.price * (Decimal("1.0") + step_pct),
+                        self.tick_size,
+                    )
+                )
+                self.grid_levels.append(
+                    GridLevel(
+                        index=len(self.grid_levels),
+                        symbol=self.symbol,
+                        buy_price=buy_p,
+                        sell_price=sell_p,
+                        qty=order.amount,
+                        active_order_id=order.id,
+                    )
+                )
+
+        if self.storage is not None:
+            self.storage.save_grid_levels(self.grid_levels, self.symbol)
+
+        logger.info(
+            "Adopted %d existing live open order(s) for %s",
+            len(orders),
+            self.symbol,
+        )
+        return True

@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 # Pricing per 1,000,000 tokens (USD)
 # (Input price / 1M, Output price / 1M)
 MODEL_PRICING_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
+    # OpenAI Decisions API (output tokens are not charged)
+    "gpt-6-luna": (Decimal("0.100"), Decimal("0.000")),
     # GPT-4o-mini
     "gpt-4o-mini": (Decimal("0.150"), Decimal("0.600")),
     "gpt-4o-mini-2024-07-18": (Decimal("0.150"), Decimal("0.600")),
@@ -20,6 +22,11 @@ MODEL_PRICING_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
     "gpt-3.5-turbo-0125": (Decimal("0.500"), Decimal("1.500")),
 }
 
+# Cached input token pricing per 1,000,000 tokens (USD)
+CACHED_INPUT_PRICING_PER_1M: dict[str, Decimal] = {
+    "gpt-6-luna": Decimal("0.010"),
+}
+
 # Fallback pricing if model name is unrecognized (gpt-4o-mini tier)
 DEFAULT_PRICING_PER_1M = (Decimal("0.150"), Decimal("0.600"))
 ONE_MILLION = Decimal("1000000")
@@ -30,13 +37,15 @@ def calculate_token_cost(
     model: str,
     prompt_tokens: int,
     completion_tokens: int,
+    cached_tokens: int = 0,
 ) -> Decimal:
     """Calculate total financial cost in USD for token consumption.
 
     Args:
         model: Name of the LLM model.
-        prompt_tokens: Count of prompt / input tokens.
+        prompt_tokens: Count of prompt / input tokens (includes cached).
         completion_tokens: Count of completion / output tokens.
+        cached_tokens: Subset of prompt_tokens served from prompt cache.
 
     Returns:
         Decimal cost in USD rounded to 6 decimal places.
@@ -44,15 +53,26 @@ def calculate_token_cost(
     model_key = model.lower().strip()
     # Match exact or prefix (e.g. gpt-4o-mini-xxx)
     matched_pricing = DEFAULT_PRICING_PER_1M
+    matched_cached_price: Decimal | None = None
     for known_model, pricing in MODEL_PRICING_PER_1M.items():
         if model_key == known_model or model_key.startswith(known_model):
             matched_pricing = pricing
+            matched_cached_price = CACHED_INPUT_PRICING_PER_1M.get(known_model)
             break
 
     input_price_per_1m, output_price_per_1m = matched_pricing
 
+    effective_cached = max(0, min(cached_tokens, prompt_tokens))
+    uncached_prompt = prompt_tokens - effective_cached
+    cached_rate = (
+        matched_cached_price
+        if matched_cached_price is not None
+        else input_price_per_1m
+    )
+
     prompt_cost = (
-        Decimal(str(prompt_tokens)) * input_price_per_1m
+        Decimal(str(uncached_prompt)) * input_price_per_1m
+        + Decimal(str(effective_cached)) * cached_rate
     ) / ONE_MILLION
     completion_cost = (
         Decimal(str(completion_tokens)) * output_price_per_1m

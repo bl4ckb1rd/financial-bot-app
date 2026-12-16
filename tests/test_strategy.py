@@ -14,6 +14,7 @@ from financial_bot.domain.models import (
     OrderType,
     SentimentResult,
 )
+from financial_bot.services.exchange import ExchangeService
 from financial_bot.services.storage import StorageService
 from financial_bot.services.strategy import GridStrategyService
 
@@ -580,3 +581,152 @@ async def test_reboot_restores_paper_orders_into_exchange(
     open_orders = await new_strat.exchange.fetch_open_orders("LTC/USDT")
     assert len(open_orders) == 1
     assert open_orders[0].id == "restored-paper-1"
+
+
+@pytest.mark.asyncio
+async def test_live_adopts_existing_open_orders_and_tracks_fill(
+    grid_strategy: GridStrategyService,
+    tmp_path: Path,
+) -> None:
+    """Verify live strategy adopts open orders and records sell fill."""
+    live_settings = grid_strategy.settings.model_copy(
+        update={
+            "DRY_RUN": False,
+            "DB_PATH": str(tmp_path / "live_adopt.db"),
+            "AUDIT_LOG_PATH": str(tmp_path / "live_audit.jsonl"),
+        }
+    )
+    storage = StorageService(settings=live_settings)
+    mock_client = AsyncMock()
+    mock_client.fetch_ticker.return_value = {
+        "symbol": "ETH/USDT",
+        "last": 1440.0,
+        "bid": 1439.0,
+        "ask": 1441.0,
+        "timestamp": 1000,
+    }
+    mock_client.fetch_open_orders.return_value = [
+        {
+            "id": "live-sell-1",
+            "symbol": "ETH/USDT",
+            "side": "sell",
+            "type": "limit",
+            "price": 1450.0,
+            "amount": 0.01,
+            "status": "open",
+            "filled": 0.0,
+            "remaining": 0.01,
+            "cost": 0.0,
+        }
+    ]
+    exchange = ExchangeService(settings=live_settings, client=mock_client)
+    strat = GridStrategyService(
+        settings=live_settings,
+        exchange=exchange,
+        sentiment_service=grid_strategy.sentiment_service,
+        storage=storage,
+        symbol="ETH/USDT",
+        capital=Decimal("50.00"),
+    )
+
+    await strat.start()
+    assert "live-sell-1" in strat.active_orders
+    mock_client.create_order.assert_not_awaited()
+
+    # Now simulate the adopted sell order filling on the exchange
+    mock_client.fetch_open_orders.return_value = []
+    mock_client.fetch_order.return_value = {
+        "id": "live-sell-1",
+        "symbol": "ETH/USDT",
+        "side": "sell",
+        "type": "limit",
+        "price": 1450.0,
+        "average": 1450.0,
+        "amount": 0.01,
+        "status": "closed",
+        "filled": 0.01,
+        "remaining": 0.0,
+        "cost": 14.5,
+        "fee": {"cost": 0.0145, "currency": "USDT"},
+    }
+    mock_client.create_order.return_value = {
+        "id": "rebalance-buy-1",
+        "symbol": "ETH/USDT",
+        "side": "buy",
+        "type": "limit",
+        "price": 1428.57,
+        "amount": 0.01,
+        "status": "open",
+        "filled": 0.0,
+        "remaining": 0.01,
+        "cost": 0.0,
+    }
+
+    await strat.tick()
+    assert strat.realized_pnl > Decimal("0")
+    trades = storage.load_trade_history(symbol="ETH/USDT")
+    assert len(trades) == 1
+    assert trades[0]["sell_price"] == "1450.0"
+
+
+@pytest.mark.asyncio
+async def test_live_canceled_order_does_not_record_fill(
+    grid_strategy: GridStrategyService,
+    tmp_path: Path,
+) -> None:
+    """Verify canceled order in live mode is removed without fake PnL."""
+    live_settings = grid_strategy.settings.model_copy(
+        update={
+            "DRY_RUN": False,
+            "DB_PATH": str(tmp_path / "live_cancel.db"),
+            "AUDIT_LOG_PATH": str(tmp_path / "live_cancel.jsonl"),
+        }
+    )
+    storage = StorageService(settings=live_settings)
+    mock_client = AsyncMock()
+    mock_client.fetch_ticker.return_value = {
+        "symbol": "ETH/USDT",
+        "last": 1440.0,
+        "bid": 1439.0,
+        "ask": 1441.0,
+        "timestamp": 1000,
+    }
+    mock_client.fetch_open_orders.return_value = []
+    mock_client.fetch_order.return_value = {
+        "id": "live-sell-canceled",
+        "symbol": "ETH/USDT",
+        "side": "sell",
+        "type": "limit",
+        "price": 1450.0,
+        "amount": 0.01,
+        "status": "canceled",
+        "filled": 0.0,
+        "remaining": 0.01,
+        "cost": 0.0,
+    }
+    exchange = ExchangeService(settings=live_settings, client=mock_client)
+    strat = GridStrategyService(
+        settings=live_settings,
+        exchange=exchange,
+        sentiment_service=grid_strategy.sentiment_service,
+        storage=storage,
+        symbol="ETH/USDT",
+        capital=Decimal("50.00"),
+    )
+    strat.is_running = True
+    strat.active_orders["live-sell-canceled"] = Order(
+        id="live-sell-canceled",
+        symbol="ETH/USDT",
+        side=OrderSide.SELL,
+        order_type=OrderType.LIMIT,
+        price=Decimal("1450.0"),
+        amount=Decimal("0.01"),
+        status=OrderStatus.OPEN,
+    )
+    # Prevent setup_grid from running after removal by setting capital=0
+    strat.capital = Decimal("0")
+
+    await strat.tick()
+    assert "live-sell-canceled" not in strat.active_orders
+    assert strat.realized_pnl == Decimal("0.0")
+    assert storage.load_trade_history() == []
