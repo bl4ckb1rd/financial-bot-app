@@ -67,3 +67,14 @@ uv run uvicorn financial_bot.main:app --host 0.0.0.0 --port 8000
      weakened.
 5. **Secrets & Runtime Artifacts**: Never commit `.env`, API keys, `data/*.db`,
    or `logs/*.jsonl`. Use `.env.example` for documenting new configuration keys.
+
+## Git Workflow (Gitflow)
+
+- **Always use Gitflow branches**: Create a dedicated branch from `main`
+  (`feature/<name>`, `bugfix/<name>`, `hotfix/<name>`, or `docs/<name>`) for
+  every change. Never commit directly to `main`.
+- **Pull Requests & Releases**: Open a Pull Request against `main`, verify
+  checks pass, merge via PR, and tag releases (`vX.Y.Z`) from `main`.
+- **Avoid `git cherry-pick`**: Do not cherry-pick commits across branches;
+  always branch cleanly from `main` and merge through PRs.
+
