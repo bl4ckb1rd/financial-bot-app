@@ -27,16 +27,28 @@ STABLECOIN_BASES: frozenset[str] = frozenset(
         "FDUSD",
         "DAI",
         "USDE",
+        "USDG",
+        "USDS",
+        "USDTB",
+        "USDY",
+        "USYC",
+        "USD0",
+        "USD1",
+        "USDA",
+        "USAT",
+        "XUSD",
         "TUSD",
         "PYUSD",
         "USDD",
         "EUR",
         "EURC",
-        "USD1",
+        "AEUR",
+        "EURS",
         "USDP",
         "BUSD",
         "RLUSD",
         "GUSD",
+        "LUSD",
         "FRAX",
         "CRVUSD",
     }
@@ -72,13 +84,29 @@ def _to_decimal(raw: Any, default: str = "0") -> Decimal:
 
 def _is_excluded_base(base_coin: str) -> bool:
     """Return True if base asset is a stablecoin or leveraged token."""
-    upper = base_coin.upper()
+    upper = base_coin.upper().strip()
     if upper in STABLECOIN_BASES:
+        return True
+    if upper.startswith("USD") or upper.endswith("USD"):
         return True
     return any(
         upper.endswith(suffix) and len(upper) > len(suffix) + 1
         for suffix in LEVERAGED_SUFFIXES
     )
+
+
+def _is_usd_pegged_ticker(
+    last_price: Decimal,
+    high_24h: Decimal,
+    low_24h: Decimal,
+) -> bool:
+    """Detect tight $1.00-pegged stablecoins regardless of ticker spelling."""
+    if not (Decimal("0.985") <= last_price <= Decimal("1.015")):
+        return False
+    if high_24h <= Decimal("0") or low_24h <= Decimal("0"):
+        return False
+    range_pct = ((high_24h - low_24h) / low_24h) * Decimal("100")
+    return Decimal("0") <= range_pct < Decimal("1.20")
 
 
 def parse_ws_ticker_message(
@@ -278,6 +306,11 @@ class BybitMarketScanner:
                 or ask <= Decimal("0")
                 or last <= Decimal("0")
             ):
+                continue
+
+            high_24h = _to_decimal(tick.get("highPrice24h"))
+            low_24h = _to_decimal(tick.get("lowPrice24h"))
+            if _is_usd_pegged_ticker(last, high_24h, low_24h):
                 continue
 
             mid = (bid + ask) / Decimal("2")

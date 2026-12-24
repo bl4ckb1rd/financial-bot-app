@@ -12,6 +12,7 @@ from financial_bot.services.market_scanner import (
     BybitMarketScanner,
     MarketScannerError,
     _is_excluded_base,
+    _is_usd_pegged_ticker,
     _to_decimal,
     parse_ws_ticker_message,
 )
@@ -40,10 +41,37 @@ def test_scanner_helpers_and_ws_parser() -> None:
     assert _to_decimal("not-a-number", "0") == Decimal("0")
 
     assert _is_excluded_base("USDC") is True
+    assert _is_excluded_base("USDG") is True
+    assert _is_excluded_base("USAT") is True
+    assert _is_excluded_base("USDX99") is True
+    assert _is_excluded_base("FOOUSD") is True
     assert _is_excluded_base("BTC3L") is True
     assert _is_excluded_base("ETH2S") is True
     assert _is_excluded_base("SOL") is False
     assert _is_excluded_base("UP") is False
+
+    assert (
+        _is_usd_pegged_ticker(
+            Decimal("1.0008"), Decimal("1.0014"), Decimal("0.9998")
+        )
+        is True
+    )
+    assert (
+        _is_usd_pegged_ticker(
+            Decimal("1.005"), Decimal("1.08"), Decimal("0.95")
+        )
+        is False
+    )
+    assert (
+        _is_usd_pegged_ticker(Decimal("1.000"), Decimal("0"), Decimal("0"))
+        is False
+    )
+    assert (
+        _is_usd_pegged_ticker(
+            Decimal("2.50"), Decimal("2.51"), Decimal("2.49")
+        )
+        is False
+    )
 
     valid_ws = {
         "topic": "tickers.SOLUSDT",
@@ -199,6 +227,13 @@ async def test_fetch_universe_candidates_filters_properly(
                     "status": "Trading",
                     "stTag": "0",
                 },
+                {
+                    "symbol": "PEGXUSDT",
+                    "baseCoin": "PEGX",
+                    "quoteCoin": "USDT",
+                    "status": "Trading",
+                    "stTag": "0",
+                },
             ]
         },
     }
@@ -206,6 +241,16 @@ async def test_fetch_universe_candidates_filters_properly(
         "retCode": 0,
         "result": {
             "list": [
+                {
+                    "symbol": "PEGXUSDT",
+                    "bid1Price": "1.0004",
+                    "ask1Price": "1.0006",
+                    "lastPrice": "1.0005",
+                    "highPrice24h": "1.0012",
+                    "lowPrice24h": "0.9998",
+                    "turnover24h": "25000000",
+                    "price24hPcnt": "0.0005",
+                },
                 {
                     "symbol": "SOLUSDT",
                     "bid1Price": "100.00",
