@@ -513,7 +513,7 @@ async def test_decisions_api_catalyst_evaluation_override_and_fallback(
         {
             "name": "catalyst_score",
             "type": "score",
-            "score": 2.2,
+            "score": 3.1,
         },
         {
             "name": "primary_driver",
@@ -546,8 +546,7 @@ async def test_decisions_api_catalyst_evaluation_override_and_fallback(
     res = await svc.evaluate_symbol("AAVE/USDT", Decimal("0.60"))
     assert res.source == "decisions"
     assert res.verdict == CatalystVerdict.BOOST
-    # Rubric score 2.2 -> 0.10 clamped up to 0.30 for BOOST coherence
-    assert res.catalyst_score == Decimal("0.30")
+    assert res.catalyst_score == Decimal("0.55")
     assert "gpt-6-luna" in res.reasoning
     assert "PROTOCOL_UPGRADE_OR_PARTNERSHIP" in res.reasoning
 
@@ -555,6 +554,36 @@ async def test_decisions_api_catalyst_evaluation_override_and_fallback(
     assert summary.all_time.request_count == 1
     assert summary.all_time.total_tokens == 600
     assert summary.all_time.completion_tokens == 0
+
+    # Low-confidence boost (< 55%) downgrades cleanly to NEUTRAL
+    low_conf_answers = [
+        {
+            "name": "verdict",
+            "type": "choice",
+            "choice": "boost",
+            "confidence": 0.34,
+        },
+        {"name": "catalyst_score", "type": "score", "score": 2.9},
+        {
+            "name": "primary_driver",
+            "type": "choice",
+            "choice": "TRENDING_MOMENTUM",
+        },
+    ]
+    mock_dec.create_decision = AsyncMock(
+        return_value=DecisionResponse(
+            model="gpt-6-luna",
+            answers={a["name"]: a for a in low_conf_answers},
+            raw_answers=low_conf_answers,
+            usage=DecisionUsage(input_tokens=300),
+        )
+    )
+    low_boost_res = await svc.evaluate_symbol(
+        "AAVE/USDT", Decimal("0.60"), force=True
+    )
+    assert low_boost_res.verdict == CatalystVerdict.NEUTRAL
+    assert low_boost_res.catalyst_score == Decimal("0.25")
+    assert "low-conf boost->neutral" in low_boost_res.reasoning
 
     # VETO score clamping + storage error safety
     veto_answers = [

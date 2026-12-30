@@ -495,6 +495,12 @@ async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
         actionable=True,
     )
 
+    sig_neutral_neg = _make_signal(
+        symbol="NEGNEUT/USDT",
+        probability=Decimal("0.7600"),
+        actionable=True,
+    )
+
     sig_wick_rejected = _make_signal(
         symbol="WICK/USDT",
         probability=Decimal("0.6200"),
@@ -507,6 +513,7 @@ async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
 
     mgr.scorer.score_batch = lambda _md, probability_threshold=None: [  # type: ignore[method-assign]
         sig_veto,
+        sig_neutral_neg,
         sig_neutral_high,
         sig_neutral_low,
         sig_wick_rejected,
@@ -542,6 +549,13 @@ async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
             probability_adjustment=Decimal("0.0000"),
             reasoning="Clean chart, no negative news",
         ),
+        "NEGNEUT/USDT": CatalystAssessment(
+            symbol="NEGNEUT/USDT",
+            verdict=CatalystVerdict.NEUTRAL,
+            catalyst_score=Decimal("-0.23"),
+            probability_adjustment=Decimal("-0.0092"),
+            reasoning="Mildly negative rubric headlines",
+        ),
     }
 
     mock_catalyst = AsyncMock()
@@ -562,10 +576,11 @@ async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
         "HACK/USDT",
         "QUIET/USDT",
         "STRONG/USDT",
+        "NEGNEUT/USDT",
     }
 
     # Both AAVE/USDT (BOOST, 1.0x size) and STRONG/USDT (NEUTRAL >= 0.72,
-    # 0.50x bear-regime size) execute, while QUIET (0.68) and HACK (VETO) block
+    # score >= 0.00, 0.50x size) execute; NEGNEUT (score -0.23 < 0) blocks!
     assert summary.actionable_count == 2
     assert len(summary.executed_entries) == 2
     exec_by_sym = {e.symbol: e for e in summary.executed_entries}
@@ -573,6 +588,11 @@ async def test_stage2_catalyst_funnel_boost_veto_and_bear_regime_guard(
     assert exec_by_sym["STRONG/USDT"].amount < exec_by_sym["AAVE/USDT"].amount
 
     by_sym = {s.symbol: s for s in summary.signals}
+    assert by_sym["NEGNEUT/USDT"].is_actionable is False
+    assert (
+        "bear_regime_requires_catalyst"
+        in by_sym["NEGNEUT/USDT"].rejection_reasons
+    )
     assert by_sym["AAVE/USDT"].math_probability == Decimal("0.5800")
     assert by_sym["AAVE/USDT"].probability == Decimal("0.6800")
     assert by_sym["AAVE/USDT"].size_multiplier == Decimal("1.00")

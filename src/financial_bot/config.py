@@ -132,6 +132,14 @@ class Settings(BaseSettings):
         default=Decimal("0.12"),
         description="Max positive probability boost from Stage-2 catalyst",
     )
+    BREAKOUT_CATALYST_MIN_BOOST_CONFIDENCE: Decimal = Field(
+        default=Decimal("0.55"),
+        description="Min Decisions API confidence [0, 1] required for boost",
+    )
+    BREAKOUT_CATALYST_MIN_BOOST_SCORE: Decimal = Field(
+        default=Decimal("0.35"),
+        description="Min normalized rubric score [-1, 1] required for boost",
+    )
     BREAKOUT_REQUIRE_CATALYST_IN_BEAR: bool = Field(
         default=True,
         description="Require catalyst verdict=boost when BTC 3-MA regime=0%",
@@ -139,6 +147,10 @@ class Settings(BaseSettings):
     BREAKOUT_BEAR_BYPASS_MIN_PROBABILITY: Decimal = Field(
         default=Decimal("0.72"),
         description="Min non-vetoed probability allowed in BTC 0% bear regime",
+    )
+    BREAKOUT_BEAR_BYPASS_MIN_CATALYST_SCORE: Decimal = Field(
+        default=Decimal("0.00"),
+        description="Min catalyst score for neutral bear-regime bypass",
     )
     BREAKOUT_BEAR_BYPASS_SIZE_MULTIPLIER: Decimal = Field(
         default=Decimal("0.50"),

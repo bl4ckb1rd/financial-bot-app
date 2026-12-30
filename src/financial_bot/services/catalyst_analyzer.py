@@ -980,22 +980,36 @@ class CatalystAnalyzerService:
                 "Decisions API returned missing or refused catalyst answers"
             )
 
-        verdict = CatalystVerdict(str(verdict_ans["choice"]))
+        raw_verdict = CatalystVerdict(str(verdict_ans["choice"]))
+        raw_conf = _safe_dec(verdict_ans.get("confidence", 0))
         score_dec = normalize_rubric_score(score_ans["score"], num_levels=5)
-        if verdict == CatalystVerdict.VETO and score_dec > Decimal("-0.50"):
-            score_dec = Decimal("-0.50")
-        elif verdict == CatalystVerdict.BOOST and score_dec < Decimal("0.30"):
-            score_dec = Decimal("0.30")
+        min_boost_conf = self.settings.BREAKOUT_CATALYST_MIN_BOOST_CONFIDENCE
+        min_boost_score = self.settings.BREAKOUT_CATALYST_MIN_BOOST_SCORE
+
+        downgrade_note = ""
+        if raw_verdict == CatalystVerdict.VETO:
+            verdict = CatalystVerdict.VETO
+            if score_dec > Decimal("-0.50"):
+                score_dec = Decimal("-0.50")
+        elif raw_verdict == CatalystVerdict.BOOST:
+            if raw_conf < min_boost_conf or score_dec < min_boost_score:
+                verdict = CatalystVerdict.NEUTRAL
+                score_dec = min(Decimal("0.25"), score_dec)
+                downgrade_note = " [low-conf boost->neutral]"
+            else:
+                verdict = CatalystVerdict.BOOST
+        else:
+            verdict = CatalystVerdict.NEUTRAL
 
         driver = str(driver_ans["choice"])
-        conf_pct = (
-            Decimal(str(verdict_ans.get("confidence", 0))) * Decimal("100")
-        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        conf_pct = (raw_conf * Decimal("100")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
         top_news = f" | top: {news_titles[0][:80]}" if news_titles else ""
         reasoning = (
             f"Decisions ({decision_resp.model}): {verdict.value} "
             f"({conf_pct}% conf), score {score_dec}, "
-            f"driver={driver}{top_news}"
+            f"driver={driver}{downgrade_note}{top_news}"
         )
 
         self._record_decisions_usage(

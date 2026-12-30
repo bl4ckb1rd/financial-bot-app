@@ -736,9 +736,13 @@ class BreakoutTradeManager:
                 bypass_floor = (
                     self.settings.BREAKOUT_BEAR_BYPASS_MIN_PROBABILITY
                 )
+                min_cat_score = (
+                    self.settings.BREAKOUT_BEAR_BYPASS_MIN_CATALYST_SCORE
+                )
                 if (
                     assessment.verdict != CatalystVerdict.VETO
                     and new_prob >= bypass_floor
+                    and assessment.catalyst_score >= min_cat_score
                 ):
                     sig.size_multiplier = (
                         self.settings.BREAKOUT_BEAR_BYPASS_SIZE_MULTIPLIER
