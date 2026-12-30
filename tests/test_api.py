@@ -443,5 +443,15 @@ async def test_api_bot_test_mode(
         <= Decimal(state["total_equity_usd"])
         <= Decimal("500.00")
     )
-    assert state["starting_capital_usd"] == state["total_equity_usd"]
+    assert (
+        Decimal("100.00")
+        <= Decimal(state["starting_capital_usd"])
+        <= Decimal("500.00")
+    )
+    # Balanced grid startup executes a seed market buy paying ~0.1% taker fee
+    drift = abs(
+        Decimal(state["starting_capital_usd"])
+        - Decimal(state["total_equity_usd"])
+    )
+    assert drift <= Decimal(state["starting_capital_usd"]) * Decimal("0.002")
     assert state["is_running"] is True

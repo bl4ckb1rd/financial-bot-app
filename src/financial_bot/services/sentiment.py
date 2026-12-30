@@ -1,5 +1,6 @@
 """Out-of-band macro crypto sentiment analysis using LangChain."""
 
+import hashlib
 import json
 import logging
 import xml.etree.ElementTree as ET
@@ -177,6 +178,7 @@ class SentimentService:
             score=Decimal("0.00"),
             reasoning="Initial state",
         )
+        self._last_headlines_hash: str | None = None
 
     def _get_llm(self) -> Any:
         """Lazily initialize ChatOpenAI if API key is provided."""
@@ -282,11 +284,26 @@ class SentimentService:
         self, headlines: list[str] | None = None
     ) -> SentimentResult:
         """Analyze headlines and return structured sentiment classification."""
+        is_scheduled_poll = headlines is None
         target_headlines = (
             headlines
             if headlines is not None
             else await self.fetch_headlines()
         )
+        headlines_hash = hashlib.sha256(
+            json.dumps(list(target_headlines)).encode("utf-8")
+        ).hexdigest()
+        if (
+            is_scheduled_poll
+            and self._last_headlines_hash == headlines_hash
+            and self._last_result.reasoning != "Initial state"
+        ):
+            logger.debug(
+                "Headlines unchanged (hash=%s); reusing cached sentiment.",
+                headlines_hash[:12],
+            )
+            return self._last_result
+
         formatted_headlines = "\n".join(f"- {h}" for h in target_headlines)
 
         if self.settings.LLM_PROVIDER == "decisions":
@@ -299,6 +316,7 @@ class SentimentService:
                         client=decisions_client,
                     )
                     self._last_result = result
+                    self._last_headlines_hash = headlines_hash
                     logger.info(
                         "Sentiment evaluated via Decisions (%s): %s (%s)",
                         DECISIONS_MODEL,
@@ -327,6 +345,7 @@ class SentimentService:
                     )
                     result = self.parser.parse(raw_text)
                     self._last_result = result
+                    self._last_headlines_hash = headlines_hash
                     self._record_llm_usage(
                         response=response,
                         prompt_text=formatted_prompt,
@@ -348,6 +367,7 @@ class SentimentService:
         # Deterministic rule-based fallback when LLM is not provided or fails
         result = self._deterministic_fallback_sentiment(target_headlines)
         self._last_result = result
+        self._last_headlines_hash = headlines_hash
         return result
 
     async def _evaluate_with_decisions(
@@ -383,12 +403,31 @@ class SentimentService:
         risk_level = RiskLevel(str(risk_ans["choice"]))
         score = normalize_rubric_score(score_ans["score"], num_levels=5)
 
-        sent_conf = (
-            Decimal(str(sent_ans.get("confidence", 0))) * Decimal("100")
-        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-        risk_conf = (
-            Decimal(str(risk_ans.get("confidence", 0))) * Decimal("100")
-        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        sent_conf_raw = Decimal(
+            str(
+                sent_ans.get("confidence")
+                if sent_ans.get("confidence") is not None
+                else 0
+            )
+        )
+        risk_conf_raw = Decimal(
+            str(
+                risk_ans.get("confidence")
+                if risk_ans.get("confidence") is not None
+                else 0
+            )
+        )
+        combined_conf = max(
+            Decimal("0.00"),
+            min(Decimal("1.00"), min(sent_conf_raw, risk_conf_raw)),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        sent_conf = (sent_conf_raw * Decimal("100")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+        risk_conf = (risk_conf_raw * Decimal("100")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
         reasoning = (
             f"Decisions ({decision_resp.model}): {sentiment.value} "
             f"({sent_conf}% conf), {risk_level.value} risk "
@@ -406,6 +445,7 @@ class SentimentService:
             risk_level=risk_level,
             score=score,
             reasoning=reasoning,
+            confidence=combined_conf,
         )
 
     def _record_decisions_usage(

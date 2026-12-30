@@ -208,3 +208,50 @@ async def test_fetch_headlines_http_failure_fallback(
     headlines = await service.fetch_headlines()
     assert len(headlines) > 0
     assert "Litecoin" in headlines[0]
+
+
+def test_default_rss_feeds_replaces_coindesk(test_settings: Settings) -> None:
+    """Verify broken CoinDesk RSS feed is replaced with CryptoSlate."""
+    assert "https://cryptoslate.com/feed/" in test_settings.RSS_FEEDS
+    assert all("coindesk.com" not in url for url in test_settings.RSS_FEEDS)
+
+
+@pytest.mark.asyncio
+async def test_sentiment_headline_hash_deduplication(
+    test_settings: Settings,
+) -> None:
+    """Verify scheduled polls skip LLM when fetched headlines are unchanged."""
+    mock_llm = AsyncMock()
+    mock_response = AsyncMock()
+    mock_response.content = """{
+      "sentiment": "BULLISH",
+      "risk_level": "LOW",
+      "score": "0.60",
+      "reasoning": "Strong inflows"
+    }"""
+    mock_llm.ainvoke.return_value = mock_response
+
+    service = SentimentService(settings=test_settings, llm=mock_llm)
+    fetch_mock = AsyncMock(return_value=["BTC breaks out", "ETH rallies"])
+    service.fetch_headlines = fetch_mock  # type: ignore[method-assign]
+
+    # Poll 1 evaluates via LLM
+    res1 = await service.evaluate_sentiment()
+    assert res1.sentiment == SentimentClassification.BULLISH
+    assert mock_llm.ainvoke.await_count == 1
+
+    # Poll 2 with identical headlines returns cached result without LLM call
+    res2 = await service.evaluate_sentiment()
+    assert res2 == res1
+    assert mock_llm.ainvoke.await_count == 1
+
+    # Poll 3 with changed headlines re-evaluates via LLM
+    fetch_mock.return_value = ["BTC consolidates", "ETH steady"]
+    await service.evaluate_sentiment()
+    assert mock_llm.ainvoke.await_count == 2
+
+    # Explicit headlines override always evaluates even if identical
+    await service.evaluate_sentiment(
+        headlines=["BTC consolidates", "ETH steady"]
+    )
+    assert mock_llm.ainvoke.await_count == 3

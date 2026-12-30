@@ -702,9 +702,10 @@ async def test_portfolio_profit_metrics_and_trades(
     assert state.starting_capital_usd == Decimal("100.00")
     assert state.net_profit_usd == Decimal("10.00")
     assert state.roi_pct == Decimal("10.00")
-    # Unrealized = Net (10.00) - Realized (3.00) = 7.00
-    assert state.realized_pnl == Decimal("3.00")
-    assert state.unrealized_pnl == Decimal("7.00")
+    # Realized PnL comes from trade_history (1.00) when storage is present
+    # Unrealized = Net (10.00) - Realized (1.00) = 9.00
+    assert state.realized_pnl == Decimal("1.00")
+    assert state.unrealized_pnl == Decimal("9.00")
 
     trades = portfolio.get_trade_history()
     assert len(trades) == 1
@@ -898,3 +899,321 @@ async def test_portfolio_ma_regime_exposure_scaling_and_deactivation(
     assert await portfolio.get_ma_regime_exposure(force=True) == Decimal(
         "1.0000"
     )
+
+
+@pytest.mark.asyncio
+async def test_coin_rotation_cancels_buys_and_winds_down_sells(
+    test_settings: Settings,
+    mock_exchange: ExchangeService,
+    mock_evaluator: AssetEvaluatorService,
+    sentiment_service: SentimentService,
+    tmp_path: Path,
+) -> None:
+    """Verify rotated-out coins cancel BUYs and wind down remaining SELLs."""
+    from financial_bot.services.strategy import GridStrategyService
+
+    cfg = test_settings.model_copy(
+        update={
+            "DB_PATH": str(tmp_path / "rot.db"),
+            "AUDIT_LOG_PATH": str(tmp_path / "rot.jsonl"),
+        }
+    )
+    storage = StorageService(settings=cfg)
+    portfolio = PortfolioManagerService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        evaluator=mock_evaluator,
+        storage=storage,
+    )
+    portfolio.is_running = True
+
+    # Strategy 1 (ETH/USDT): only BUY order -> should be removed completely
+    eth_strat = GridStrategyService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        storage=storage,
+        symbol="ETH/USDT",
+        capital=Decimal("50.00"),
+    )
+    eth_buy = Order(
+        id="eth-buy-1",
+        symbol="ETH/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        price=Decimal("2000.00"),
+        amount=Decimal("0.01"),
+        status=OrderStatus.OPEN,
+    )
+    eth_strat.active_orders[eth_buy.id] = eth_buy
+    storage.save_order(eth_buy)
+    portfolio.active_strategies["ETH/USDT"] = eth_strat
+
+    # Strategy 2 (SOL/USDT): BUY + SELL -> BUY canceled, SELL kept winding down
+    sol_strat = GridStrategyService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        storage=storage,
+        symbol="SOL/USDT",
+        capital=Decimal("50.00"),
+    )
+    sol_buy = Order(
+        id="sol-buy-1",
+        symbol="SOL/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        price=Decimal("100.00"),
+        amount=Decimal("0.2"),
+        status=OrderStatus.OPEN,
+    )
+    sol_sell = Order(
+        id="sol-sell-1",
+        symbol="SOL/USDT",
+        side=OrderSide.SELL,
+        order_type=OrderType.LIMIT,
+        price=Decimal("150.00"),
+        amount=Decimal("0.2"),
+        status=OrderStatus.OPEN,
+    )
+    sol_strat.active_orders = {sol_buy.id: sol_buy, sol_sell.id: sol_sell}
+    storage.save_order(sol_buy)
+    storage.save_order(sol_sell)
+    portfolio.active_strategies["SOL/USDT"] = sol_strat
+
+    # Persisted orphan BUY for XRP/USDT (not in active_strategies)
+    xrp_buy = Order(
+        id="xrp-orphan-buy",
+        symbol="XRP/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        price=Decimal("0.50"),
+        amount=Decimal("20.0"),
+        status=OrderStatus.OPEN,
+    )
+    xrp_sell = Order(
+        id="xrp-keep-sell",
+        symbol="XRP/USDT",
+        side=OrderSide.SELL,
+        order_type=OrderType.LIMIT,
+        price=Decimal("0.60"),
+        amount=Decimal("20.0"),
+        status=OrderStatus.OPEN,
+    )
+    storage.save_order(xrp_buy)
+    storage.save_order(xrp_sell)
+    from financial_bot.domain.models import GridLevel
+
+    storage.save_grid_levels(
+        [
+            GridLevel(
+                index=0,
+                symbol="XRP/USDT",
+                buy_price=Decimal("0.50"),
+                sell_price=Decimal("0.60"),
+                qty=Decimal("20.0"),
+                active_order_id="xrp-orphan-buy",
+            )
+        ],
+        "XRP/USDT",
+    )
+
+    # Rotate allocation to BTC/USDT only
+    portfolio.allocations = [
+        AssetAllocation(
+            symbol="BTC/USDT",
+            allocated_usd=Decimal("50.00"),
+            is_active=True,
+        )
+    ]
+    await portfolio._deploy_strategies_from_allocations()
+
+    assert "ETH/USDT" not in portfolio.active_strategies
+    assert "SOL/USDT" in portfolio.active_strategies
+    assert portfolio.active_strategies["SOL/USDT"].wind_down is True
+    assert list(portfolio.active_strategies["SOL/USDT"].active_orders) == [
+        "sol-sell-1"
+    ]
+    persisted_after = storage.load_active_orders()
+    assert "eth-buy-1" not in persisted_after
+    assert "sol-buy-1" not in persisted_after
+    assert "xrp-orphan-buy" not in persisted_after
+    assert "sol-sell-1" in persisted_after
+    assert "xrp-keep-sell" in persisted_after
+    xrp_levels = storage.load_grid_levels("XRP/USDT")
+    assert xrp_levels[0].active_order_id is None
+
+    # Once SOL/USDT finishes winding down (0 orders), tick removes it
+    sol_strat.active_orders.clear()
+    portfolio._last_evaluation_time = 9e18
+    await portfolio.tick()
+    assert "SOL/USDT" not in portfolio.active_strategies
+
+    # Orphan cleanup handles cancel exceptions and symbols without levels
+    orphan_err = Order(
+        id="ada-orphan-buy",
+        symbol="ADA/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        price=Decimal("0.40"),
+        amount=Decimal("20.0"),
+        status=OrderStatus.OPEN,
+    )
+    storage.save_order(orphan_err)
+    cast(AsyncMock, mock_exchange.cancel_order).side_effect = RuntimeError(
+        "cancel timeout"
+    )
+    await portfolio._cleanup_orphaned_persisted_buys({"BTC/USDT"})
+    assert "ada-orphan-buy" not in storage.load_active_orders()
+
+
+@pytest.mark.asyncio
+async def test_equity_snapshot_throttling_and_persisted_pnl(
+    test_settings: Settings,
+    mock_exchange: ExchangeService,
+    mock_evaluator: AssetEvaluatorService,
+    sentiment_service: SentimentService,
+    tmp_path: Path,
+) -> None:
+    """Verify snapshot throttling and trade_history PnL after restart."""
+    cfg = test_settings.model_copy(
+        update={
+            "DB_PATH": str(tmp_path / "snap.db"),
+            "AUDIT_LOG_PATH": str(tmp_path / "snap.jsonl"),
+            "EQUITY_SNAPSHOT_INTERVAL_SECONDS": 300,
+        }
+    )
+    storage = StorageService(settings=cfg)
+    storage.record_trade(
+        {
+            "timestamp": "2026-10-01T10:00:00Z",
+            "symbol": "BTC/USDT",
+            "buy_price": "60000.00",
+            "sell_price": "61000.00",
+            "amount": "0.005",
+            "pnl": "5.25",
+            "fee": "0.10",
+        }
+    )
+    portfolio = PortfolioManagerService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        evaluator=mock_evaluator,
+        storage=storage,
+    )
+
+    # First snapshot writes
+    await portfolio._record_equity_snapshot()
+    assert len(storage.load_equity_history()) == 1
+    # Second non-forced call within 300s is throttled
+    await portfolio._record_equity_snapshot()
+    assert len(storage.load_equity_history()) == 1
+    # Forced call bypasses throttle
+    await portfolio._record_equity_snapshot(force=True)
+    assert len(storage.load_equity_history()) == 2
+
+    # Even with 0 active strategies (e.g. post-restart/stop), PnL persists
+    assert portfolio.active_strategies == {}
+    state = await portfolio.get_state()
+    assert state.realized_pnl == Decimal("5.25")
+    analytics = await portfolio.get_analytics_summary()
+    assert analytics.realized_pnl == Decimal("5.25")
+    assert storage.load_equity_history()[-1].realized_pnl == Decimal("5.25")
+
+
+@pytest.mark.asyncio
+async def test_portfolio_edge_cases_and_error_resilience(
+    test_settings: Settings,
+    mock_exchange: ExchangeService,
+    mock_evaluator: AssetEvaluatorService,
+    sentiment_service: SentimentService,
+    tmp_path: Path,
+) -> None:
+    """Cover manual start, stopped tick, pause/stop errors, and fallbacks."""
+    cfg = test_settings.model_copy(
+        update={
+            "DB_PATH": str(tmp_path / "edge.db"),
+            "AUDIT_LOG_PATH": str(tmp_path / "edge.jsonl"),
+            "DEFAULT_ALLOCATION_MODE": "manual",
+        }
+    )
+    storage = StorageService(settings=cfg)
+    storage.save_allocations(
+        [
+            AssetAllocation(
+                symbol="LTC/USDT",
+                allocated_usd=Decimal("50.00"),
+                is_manual=True,
+                is_active=True,
+            )
+        ]
+    )
+    portfolio = PortfolioManagerService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        evaluator=mock_evaluator,
+        storage=storage,
+    )
+    assert len(portfolio.allocations) == 1
+
+    # Stopped tick is a no-op
+    portfolio.is_running = False
+    await portfolio.tick()
+
+    # Manual start with saved allocations deploys directly
+    await portfolio.start()
+    assert "LTC/USDT" in portfolio.active_strategies
+
+    # Restore starting_capital_usd from storage when unset in memory
+    portfolio.starting_capital_usd = Decimal("0.00")
+    st = await portfolio.get_state()
+    assert st.starting_capital_usd > Decimal("0.00")
+
+    # Analytics tolerates ticker errors
+    cast(AsyncMock, mock_exchange.fetch_ticker).side_effect = RuntimeError(
+        "ticker down"
+    )
+    analytics = await portfolio.get_analytics_summary()
+    assert len(analytics.grid_ladders) == 1
+
+    # pause_for_shutdown and stop tolerate strategy errors
+    bad_strat = MagicMock()
+    bad_strat.pause = AsyncMock(side_effect=RuntimeError("pause boom"))
+    bad_strat.stop = AsyncMock(side_effect=RuntimeError("stop boom"))
+    bad_strat.active_orders = {}
+    portfolio.active_strategies["LTC/USDT"] = bad_strat
+    await portfolio.pause_for_shutdown()
+    portfolio.active_strategies["LTC/USDT"] = bad_strat
+    await portfolio.stop()
+
+    # get_trade_history returns empty list when storage is None
+    no_store = PortfolioManagerService(
+        settings=cfg,
+        exchange=mock_exchange,
+        sentiment_service=sentiment_service,
+        evaluator=mock_evaluator,
+        storage=None,
+    )
+    assert no_store.get_trade_history() == []
+
+    # start_test_mode stops pre-existing strategies and handles >350 budget
+    bad_strat.stop = AsyncMock()
+    no_store.active_strategies["LTC/USDT"] = bad_strat
+    mock_evaluator.evaluate_assets = AsyncMock(
+        return_value=CoinRankingResult(
+            timestamp="2026-10-07T10:00:00Z",
+            mode=AllocationMode.AUTONOMOUS,
+            rankings=[],
+            active_allocations=[],
+        )
+    )
+    test_ex = ExchangeService(settings=cfg)
+    no_store.exchange = test_ex
+    await no_store.start_test_mode(
+        min_budget=Decimal("400.00"), max_budget=Decimal("400.00")
+    )
+    assert no_store.dynamic_config.max_active_coins == 4
+    bad_strat.stop.assert_awaited_once()

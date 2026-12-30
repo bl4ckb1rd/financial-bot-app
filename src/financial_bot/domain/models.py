@@ -124,6 +124,10 @@ class SentimentResult(BaseModel):
         description="Sentiment score normalized between -1.00 and 1.00"
     )
     reasoning: str
+    confidence: Decimal = Field(
+        default=Decimal("1.00"),
+        description="Normalized model confidence between 0.00 and 1.00",
+    )
 
 
 class AllocationMode(StrEnum):

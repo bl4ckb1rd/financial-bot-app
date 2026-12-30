@@ -317,18 +317,12 @@ class BreakoutTradeManager:
         ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
         if self.settings.DRY_RUN:
-            filled_orders = self.exchange.match_paper_orders(
-                signal.suggested_entry, symbol=signal.symbol
+            filled_qty = quantize_down(
+                max(DEC_ZERO, order.filled - order.fee), step_size
             )
-            for fo in filled_orders:
-                if fo.id == order.id:
-                    filled_qty = quantize_down(
-                        max(DEC_ZERO, fo.filled - fo.fee), step_size
-                    )
-                    entry_fee_usd = (fo.fee * signal.suggested_entry).quantize(
-                        Decimal("0.0001"), rounding=ROUND_HALF_UP
-                    )
-                    break
+            entry_fee_usd = (order.fee * signal.suggested_entry).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
 
         if filled_qty <= DEC_ZERO:
             return None
@@ -416,8 +410,6 @@ class BreakoutTradeManager:
             amount=q_amount,
             price=q_price,
         )
-        if self.settings.DRY_RUN:
-            self.exchange.match_paper_orders(q_price, symbol=pos.symbol)
 
         pnl, total_fee = calculate_pnl(
             buy_price=pos.entry_price,
