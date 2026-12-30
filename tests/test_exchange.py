@@ -520,3 +520,214 @@ async def test_fetch_balances_bybit_10005_fallback(
     assert balances["BTC"].free == Decimal("0.1")
     assert balances["BTC"].total == Decimal("0.2")
     assert balances["BTC"].used == Decimal("0.1")
+
+
+@pytest.mark.asyncio
+async def test_bybit_none_fields_parsing(
+    test_settings: Settings, mock_ccxt_client: AsyncMock
+) -> None:
+    """Verify Bybit V5 None fields do not crash order parsing."""
+    test_settings.DRY_RUN = False
+    service = ExchangeService(settings=test_settings, client=mock_ccxt_client)
+
+    mock_ccxt_client.create_order.return_value = {
+        "id": "bybit-1",
+        "symbol": "LTC/USDT",
+        "status": None,
+        "filled": None,
+        "remaining": None,
+        "cost": None,
+    }
+    created = await service.create_order(
+        symbol="LTC/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        amount=Decimal("0.5"),
+        price=Decimal("70.00"),
+    )
+    assert created.id == "bybit-1"
+    assert created.status == OrderStatus.OPEN
+    assert created.filled == Decimal("0.0")
+    assert created.remaining == Decimal("0.5")
+    assert created.cost == Decimal("0.0")
+
+    mock_ccxt_client.create_order.return_value = {
+        "id": "bybit-2",
+        "status": "rejected",
+        "filled": "",
+        "remaining": 0,
+        "cost": None,
+    }
+    rejected = await service.create_order(
+        symbol="LTC/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        amount=Decimal("0.2"),
+        price=Decimal("70.00"),
+    )
+    assert rejected.status == OrderStatus.CANCELED
+    assert rejected.filled == Decimal("0.0")
+    assert rejected.remaining == Decimal("0")
+
+    mock_ccxt_client.create_order.return_value = {
+        "id": "bybit-3",
+        "status": "unknown_state",
+        "filled": None,
+        "remaining": None,
+        "cost": None,
+    }
+    unknown = await service.create_order(
+        symbol="LTC/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        amount=Decimal("0.1"),
+        price=Decimal("70.00"),
+    )
+    assert unknown.status == OrderStatus.OPEN
+
+    mock_ccxt_client.cancel_order.return_value = {
+        "id": None,
+        "side": None,
+        "type": None,
+        "price": None,
+        "amount": None,
+        "filled": None,
+        "remaining": None,
+        "cost": None,
+    }
+    canceled = await service.cancel_order("bybit-1", "LTC/USDT")
+    assert canceled.id == "bybit-1"
+    assert canceled.side == OrderSide.BUY
+    assert canceled.order_type == OrderType.LIMIT
+    assert canceled.price == Decimal("0.0")
+    assert canceled.amount == Decimal("0.0")
+    assert canceled.status == OrderStatus.CANCELED
+
+    mock_ccxt_client.fetch_open_orders.return_value = [
+        {
+            "id": "bybit-open-1",
+            "symbol": None,
+            "side": None,
+            "type": None,
+            "price": None,
+            "amount": None,
+            "status": None,
+            "filled": None,
+            "remaining": None,
+            "cost": None,
+        }
+    ]
+    open_orders = await service.fetch_open_orders("LTC/USDT")
+    assert len(open_orders) == 1
+    assert open_orders[0].status == OrderStatus.OPEN
+    assert open_orders[0].side == OrderSide.BUY
+    assert open_orders[0].order_type == OrderType.LIMIT
+    assert open_orders[0].price == Decimal("0.0")
+    assert open_orders[0].remaining == Decimal("0.0")
+
+    mock_ccxt_client.fetch_order.return_value = {
+        "id": "bybit-open-1",
+        "symbol": None,
+        "side": None,
+        "type": None,
+        "price": None,
+        "average": None,
+        "amount": None,
+        "status": "expired",
+        "filled": None,
+        "remaining": None,
+        "cost": None,
+        "fee": {"cost": None},
+    }
+    fetched = await service.fetch_order("bybit-open-1", "LTC/USDT")
+    assert fetched is not None
+    assert fetched.status == OrderStatus.CANCELED
+    assert fetched.fee == Decimal("0.0")
+    assert fetched.price == Decimal("0.0")
+
+
+@pytest.mark.asyncio
+async def test_paper_market_order_immediate_fill(
+    paper_exchange: ExchangeService,
+) -> None:
+    """Verify paper OrderType.MARKET fills immediately with fee deducted."""
+    order = await paper_exchange.create_order(
+        symbol="LTC/USDT",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        amount=Decimal("0.500"),
+        price=Decimal("70.00"),
+    )
+    assert order.status == OrderStatus.CLOSED
+    assert order.filled == Decimal("0.500")
+    assert order.remaining == Decimal("0.0")
+    assert order.cost == Decimal("35.00")
+    assert order.fee == Decimal("0.000")
+
+    balances = await paper_exchange.fetch_balances()
+    assert balances["USDT"].free == Decimal("15.00")
+    assert balances["USDT"].used == Decimal("0.0")
+    assert balances["LTC"].free == Decimal("0.500")
+    assert balances["LTC"].total == Decimal("0.500")
+
+    # Market sell immediately converts base back to quote minus fee
+    sell_order = await paper_exchange.create_order(
+        symbol="LTC/USDT",
+        side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        amount=Decimal("0.500"),
+        price=Decimal("80.00"),
+    )
+    assert sell_order.status == OrderStatus.CLOSED
+    assert sell_order.cost == Decimal("40.00")
+    assert sell_order.fee == Decimal("0.04")
+    balances_after = await paper_exchange.fetch_balances()
+    assert balances_after["LTC"].free == Decimal("0.000")
+    assert balances_after["USDT"].free == Decimal("54.96")
+    assert balances_after["USDT"].used == Decimal("0.0")
+
+    fetched = await paper_exchange.fetch_order(order.id, "LTC/USDT")
+    assert fetched is not None
+    assert fetched.status == OrderStatus.CLOSED
+
+
+def test_exchange_get_client_credentials_proxy_and_unsupported(
+    test_settings: Settings,
+) -> None:
+    """Verify unsupported exchange error, credentials, and SOCKS5 proxy."""
+    bad_settings = test_settings.model_copy(
+        update={"EXCHANGE": "nonexistent_exchange_xyz"}
+    )
+    bad_svc = ExchangeService(settings=bad_settings)
+    with pytest.raises(ExchangeServiceError, match="Unsupported exchange"):
+        bad_svc._get_client()
+
+    cred_settings = test_settings.model_copy(
+        update={
+            "DRY_RUN": False,
+            "SANDBOX_MODE": False,
+            "API_KEY": "k",
+            "API_SECRET": "s",
+            "SOCKS5_PROXY": "socks5://127.0.0.1:1080",
+        }
+    )
+    cred_svc = ExchangeService(settings=cred_settings)
+    with patch("ccxt.async_support.bybit") as mock_bybit:
+        mock_bybit.return_value = MagicMock()
+        cred_svc._get_client()
+        called_cfg = mock_bybit.call_args.args[0]
+        assert called_cfg["apiKey"] == "k"
+        assert called_cfg["secret"] == "s"
+        assert called_cfg["socksProxy"] == "socks5://127.0.0.1:1080"
+
+
+@pytest.mark.asyncio
+async def test_fetch_balances_dry_run_fallback_on_error(
+    test_settings: Settings, mock_ccxt_client: AsyncMock
+) -> None:
+    """Verify force_real failure in dry-run falls back to paper balances."""
+    mock_ccxt_client.fetch_balance.side_effect = RuntimeError("auth error")
+    svc = ExchangeService(settings=test_settings, client=mock_ccxt_client)
+    bals = await svc.fetch_balances(force_real=True)
+    assert "USDT" in bals
+    assert bals["USDT"].free == Decimal("50.00")

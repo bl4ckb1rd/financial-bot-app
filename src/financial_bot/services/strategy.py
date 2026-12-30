@@ -69,6 +69,7 @@ class GridStrategyService:
         self.min_notional: Decimal = rules["min_notional"]
 
         self.is_running: bool = False
+        self.wind_down: bool = False
         self.realized_pnl: Decimal = Decimal("0.0")
         self.grid_levels: list[GridLevel] = []
         self.active_orders: dict[str, Order] = {}
@@ -83,10 +84,7 @@ class GridStrategyService:
         """Restore bot state and grid levels from persistent storage."""
         if self.storage is None:
             return
-        saved_state = self.storage.load_state()
-        if saved_state is not None:
-            self.realized_pnl = saved_state.realized_pnl
-
+        self.realized_pnl = self.storage.get_total_realized_pnl(self.symbol)
         self.grid_levels = self.storage.load_grid_levels(self.symbol)
         self.active_orders = self.storage.load_active_orders(self.symbol)
         self.trade_history = self.storage.load_trade_history()
@@ -200,9 +198,92 @@ class GridStrategyService:
         if self.storage is not None:
             self.storage.save_grid_levels(self.grid_levels, self.symbol)
 
+    async def cancel_open_buy_orders(self) -> int:
+        """Cancel open BUY orders while preserving open SELL orders."""
+        canceled_ids: list[str] = []
+        for order_id, order in list(self.active_orders.items()):
+            if order.side != OrderSide.BUY:
+                continue
+            try:
+                await self.exchange.cancel_order(order_id, self.symbol)
+            except Exception as exc:
+                logger.error(
+                    "Error canceling BUY order %s for %s: %s",
+                    order_id,
+                    self.symbol,
+                    exc,
+                )
+            del self.active_orders[order_id]
+            canceled_ids.append(order_id)
+            if self.storage is not None:
+                self.storage.delete_order(order_id)
+
+        if canceled_ids:
+            canceled_set = set(canceled_ids)
+            for lvl in self.grid_levels:
+                if lvl.active_order_id in canceled_set:
+                    lvl.active_order_id = None
+            if self.storage is not None:
+                self.storage.save_grid_levels(self.grid_levels, self.symbol)
+                self.storage.record_audit(
+                    AuditLogEntry(
+                        timestamp=datetime.now(UTC).isoformat(),
+                        action="ROTATION_CANCEL_BUYS",
+                        inputs={"symbol": self.symbol},
+                        metrics={"canceled_count": len(canceled_ids)},
+                        execution_status="SUCCESS",
+                    )
+                )
+        return len(canceled_ids)
+
+    def _get_buy_size_multiplier(self, sentiment: SentimentResult) -> Decimal:
+        """Return buy order size multiplier from sentiment and confidence."""
+        if sentiment.sentiment != SentimentClassification.BEARISH:
+            return Decimal("1.0")
+        if (
+            sentiment.risk_level == RiskLevel.HIGH
+            and sentiment.confidence >= Decimal("0.75")
+            and sentiment.score <= Decimal("-0.50")
+        ):
+            return Decimal("0.0")
+        if sentiment.risk_level in (RiskLevel.HIGH, RiskLevel.MEDIUM):
+            return Decimal("0.50")
+        return Decimal("1.0")
+
+    def _scale_buy_amount(
+        self, price: Decimal, amount: Decimal, multiplier: Decimal
+    ) -> Decimal | None:
+        """Scale buy quantity by multiplier, respecting step and notional."""
+        if multiplier <= Decimal("0"):
+            return None
+        if multiplier >= Decimal("1.0"):
+            return amount
+        scaled = quantize_down(amount * multiplier, self.step_size)
+        if scaled > Decimal("0") and (price * scaled) >= self.min_notional:
+            return scaled
+        if (price * amount) >= self.min_notional:
+            return amount
+        return None
+
     async def setup_grid(self, current_price: Decimal) -> None:
         """Calculate and deploy grid orders around current price."""
         spread = max(Decimal("0.015"), self.grid_spread_pct)
+        try:
+            stats = await self.exchange.fetch_market_stats(self.symbol)
+            vol_pct = (
+                stats.get("volatility_24h_pct", Decimal("0"))
+                if isinstance(stats, dict)
+                else Decimal("0")
+            )
+            if isinstance(vol_pct, Decimal) and vol_pct > Decimal("0"):
+                raw_spread = (vol_pct / Decimal("100")) * Decimal("0.75")
+                max_spread = max(Decimal("0.06"), self.grid_spread_pct)
+                spread = max(Decimal("0.02"), min(max_spread, raw_spread))
+        except Exception as exc:
+            logger.debug(
+                "Volatility stats unavailable for %s: %s", self.symbol, exc
+            )
+
         lower = quantize_price(
             current_price * (Decimal("1.0") - spread), self.tick_size
         )
@@ -218,6 +299,13 @@ class GridStrategyService:
                 effective_grids = 2
             else:
                 effective_grids = min(self.grid_num_levels, max_grids)
+
+        min_spread_pct = Decimal("0.004")
+        while effective_grids > 2:
+            grid_step = (upper - lower) / Decimal(str(effective_grids))
+            if (grid_step / lower) >= min_spread_pct:
+                break
+            effective_grids -= 1
 
         self.grid_levels = calculate_grid_levels(
             lower_price=lower,
@@ -237,6 +325,83 @@ class GridStrategyService:
         if self.storage is not None:
             self.storage.save_grid_levels(self.grid_levels, self.symbol)
 
+    async def _seed_base_inventory_for_grid(
+        self,
+        base: str,
+        quote: str,
+        current_price: Decimal,
+        buy_multiplier: Decimal,
+        balances: dict[str, Balance],
+    ) -> dict[str, Balance]:
+        """Seed base asset via market buy so upper SELL levels are placed."""
+        base_bal = balances.get(base, Balance(currency=base))
+        quote_bal = balances.get(quote, Balance(currency=quote))
+        required_base = sum(
+            (
+                lvl.qty
+                for lvl in self.grid_levels
+                if lvl.buy_price >= current_price
+                and lvl.sell_price > current_price
+            ),
+            Decimal("0.0"),
+        )
+        if required_base <= base_bal.free:
+            return balances
+
+        deficit = quantize_down(required_base - base_bal.free, self.step_size)
+        seed_notional = deficit * current_price
+        if deficit <= Decimal("0") or seed_notional < self.min_notional:
+            return balances
+
+        buy_reserve = Decimal("0.0")
+        for lvl in self.grid_levels:
+            if lvl.buy_price < current_price:
+                scaled_qty = self._scale_buy_amount(
+                    lvl.buy_price, lvl.qty, buy_multiplier
+                )
+                if scaled_qty is not None:
+                    buy_reserve += lvl.buy_price * scaled_qty
+
+        if quote_bal.free < buy_reserve + seed_notional:
+            return balances
+
+        try:
+            seed_order = await self.exchange.create_order(
+                symbol=self.symbol,
+                side=OrderSide.BUY,
+                order_type=OrderType.MARKET,
+                amount=deficit,
+                price=current_price,
+            )
+            logger.info(
+                "Balanced grid init: bought %s %s @ ~%s (order %s)",
+                deficit,
+                base,
+                current_price,
+                seed_order.id,
+            )
+            if self.storage is not None:
+                self.storage.record_audit(
+                    AuditLogEntry(
+                        timestamp=datetime.now(UTC).isoformat(),
+                        action="BALANCED_GRID_SEED_BUY",
+                        inputs={
+                            "symbol": self.symbol,
+                            "amount": str(deficit),
+                            "price": str(current_price),
+                        },
+                        metrics={"notional": str(seed_notional)},
+                        execution_status="SUCCESS",
+                        order_id=seed_order.id,
+                    )
+                )
+            return await self.exchange.fetch_balances()
+        except Exception as exc:
+            logger.warning(
+                "Balanced grid seed buy skipped for %s: %s", self.symbol, exc
+            )
+            return balances
+
     async def _place_initial_grid_orders(
         self, current_price: Decimal, sentiment: SentimentResult
     ) -> None:
@@ -248,13 +413,24 @@ class GridStrategyService:
             quote = self.settings.QUOTE_CURRENCY
 
         balances = await self.exchange.fetch_balances()
+        buy_multiplier = (
+            Decimal("0.0")
+            if self.wind_down
+            else self._get_buy_size_multiplier(sentiment)
+        )
+        allow_buys = buy_multiplier > Decimal("0")
+
+        if self.settings.ENABLE_BALANCED_GRID_INIT and allow_buys:
+            balances = await self._seed_base_inventory_for_grid(
+                base=base,
+                quote=quote,
+                current_price=current_price,
+                buy_multiplier=buy_multiplier,
+                balances=balances,
+            )
+
         base_bal = balances.get(base, Balance(currency=base))
         quote_bal = balances.get(quote, Balance(currency=quote))
-
-        allow_buys = not (
-            sentiment.risk_level == RiskLevel.HIGH
-            and sentiment.sentiment == SentimentClassification.BEARISH
-        )
 
         for level in self.grid_levels:
             if level.buy_price < current_price:
@@ -265,12 +441,18 @@ class GridStrategyService:
                     )
                     continue
 
-                cost = level.buy_price * level.qty
+                buy_qty = self._scale_buy_amount(
+                    level.buy_price, level.qty, buy_multiplier
+                )
+                if buy_qty is None:
+                    continue
+
+                cost = level.buy_price * buy_qty
                 if quote_bal.free >= cost:
                     order = await self._dispatch_order(
                         side=OrderSide.BUY,
                         price=level.buy_price,
-                        amount=level.qty,
+                        amount=buy_qty,
                     )
                     if order:
                         level.active_order_id = order.id
@@ -400,14 +582,17 @@ class GridStrategyService:
                     await self._handle_order_fill(order)
 
         # 2. Self-healing: deploy grid if strategy is idle with 0 orders
-        if not self.active_orders and self.capital > Decimal("0"):
+        if (
+            not self.wind_down
+            and not self.active_orders
+            and self.capital > Decimal("0")
+        ):
             if not self.settings.DRY_RUN:
                 if await self._adopt_live_open_orders():
                     return
             sentiment = await self.sentiment_service.get_latest_sentiment()
-            allow_buys = not (
-                sentiment.risk_level == RiskLevel.HIGH
-                and sentiment.sentiment == SentimentClassification.BEARISH
+            allow_buys = self._get_buy_size_multiplier(sentiment) > Decimal(
+                "0"
             )
             base = (
                 self.symbol.split("/")[0]
@@ -427,15 +612,20 @@ class GridStrategyService:
 
         # 3. Dynamic re-centering: detect price breakout outside grid range
         if (
-            self.grid_levels
+            not self.wind_down
+            and self.grid_levels
             and self.capital > Decimal("0")
             and len(self.active_orders) > 0
         ):
             low_b = min(lvl.buy_price for lvl in self.grid_levels)
             high_b = max(lvl.sell_price for lvl in self.grid_levels)
-            drift_below = ticker.last < low_b * Decimal("0.90")
-            drift_above = ticker.last > high_b * Decimal("1.10")
-            if drift_below or drift_above:
+            drift_pct = self.settings.GRID_RECENTER_DRIFT_PCT
+            drift_below = ticker.last < low_b * (Decimal("1.0") - drift_pct)
+            drift_above = ticker.last > high_b * (Decimal("1.0") + drift_pct)
+            has_open_sells = any(
+                o.side == OrderSide.SELL for o in self.active_orders.values()
+            )
+            if drift_above or (drift_below and not has_open_sells):
                 logger.info(
                     "Price drift breakout for %s (price %s vs grid [%s, %s])",
                     self.symbol,
@@ -524,19 +714,19 @@ class GridStrategyService:
             if self.storage is not None:
                 self.storage.record_trade(trade_record)
 
-            allow_buys = not (
-                sentiment.risk_level == RiskLevel.HIGH
-                and sentiment.sentiment == SentimentClassification.BEARISH
-            )
-
-            if allow_buys:
-                new_buy = await self._dispatch_order(
-                    side=OrderSide.BUY,
-                    price=buy_price,
-                    amount=order.amount,
+            if not self.wind_down:
+                buy_multiplier = self._get_buy_size_multiplier(sentiment)
+                buy_amount = self._scale_buy_amount(
+                    buy_price, order.amount, buy_multiplier
                 )
-                if new_buy and target_level:
-                    target_level.active_order_id = new_buy.id
+                if buy_amount is not None:
+                    new_buy = await self._dispatch_order(
+                        side=OrderSide.BUY,
+                        price=buy_price,
+                        amount=buy_amount,
+                    )
+                    if new_buy and target_level:
+                        target_level.active_order_id = new_buy.id
 
         if self.storage is not None:
             self.storage.save_grid_levels(self.grid_levels, self.symbol)

@@ -634,6 +634,25 @@ class StorageService:
                 for r in rows
             ]
 
+    def get_total_realized_pnl(self, symbol: str | None = None) -> Decimal:
+        """Sum realized PnL across trade_history using strict Decimal math."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if symbol is not None:
+                cursor.execute(
+                    "SELECT pnl FROM trade_history WHERE symbol = ?",
+                    (symbol,),
+                )
+            else:
+                cursor.execute("SELECT pnl FROM trade_history")
+            rows = cursor.fetchall()
+
+        total = Decimal("0.00")
+        for row in rows:
+            if row["pnl"]:
+                total += Decimal(str(row["pnl"]))
+        return total
+
     def save_equity_snapshot(self, snapshot: EquitySnapshot) -> None:
         """Persist timestamped equity and PnL snapshot."""
         with self._get_connection() as conn:

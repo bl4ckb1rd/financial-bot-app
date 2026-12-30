@@ -240,6 +240,7 @@ async def test_sentiment_decisions_mode_success_and_token_recording(
     assert result.sentiment == SentimentClassification.BULLISH
     assert result.risk_level == RiskLevel.LOW
     assert result.score == Decimal("0.70")
+    assert result.confidence == Decimal("0.82")
     assert "gpt-6-luna" in result.reasoning
     assert "88% conf" in result.reasoning
 

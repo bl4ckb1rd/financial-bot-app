@@ -492,3 +492,47 @@ def test_dynamic_config_corrupted_json(storage: StorageService) -> None:
     cfg = storage.get_dynamic_config()
     assert isinstance(cfg, DynamicConfig)
     assert cfg.max_capital_usd is None
+
+
+def test_get_total_realized_pnl(storage: StorageService) -> None:
+    """Verify strict Decimal summation of realized PnL from trade_history."""
+    assert storage.get_total_realized_pnl() == Decimal("0.00")
+    assert storage.get_total_realized_pnl("BTC/USDT") == Decimal("0.00")
+
+    storage.record_trade(
+        {
+            "timestamp": "2026-10-01T10:00:00Z",
+            "symbol": "BTC/USDT",
+            "buy_price": "60000.00",
+            "sell_price": "60100.00",
+            "amount": "0.001",
+            "pnl": "0.10",
+            "fee": "0.01",
+        }
+    )
+    storage.record_trade(
+        {
+            "timestamp": "2026-10-01T11:00:00Z",
+            "symbol": "BTC/USDT",
+            "buy_price": "60000.00",
+            "sell_price": "60200.00",
+            "amount": "0.001",
+            "pnl": "0.20",
+            "fee": "0.01",
+        }
+    )
+    storage.record_trade(
+        {
+            "timestamp": "2026-10-01T12:00:00Z",
+            "symbol": "ETH/USDT",
+            "buy_price": "2000.00",
+            "sell_price": "1995.00",
+            "amount": "0.01",
+            "pnl": "-0.05",
+            "fee": "0.01",
+        }
+    )
+
+    assert storage.get_total_realized_pnl("BTC/USDT") == Decimal("0.30")
+    assert storage.get_total_realized_pnl("ETH/USDT") == Decimal("-0.05")
+    assert storage.get_total_realized_pnl() == Decimal("0.25")
