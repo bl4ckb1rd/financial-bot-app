@@ -21,6 +21,31 @@ from financial_bot.domain.models import (
 
 logger = logging.getLogger(__name__)
 
+_ORDER_STATUS_MAP: dict[str, OrderStatus] = {
+    "open": OrderStatus.OPEN,
+    "closed": OrderStatus.CLOSED,
+    "canceled": OrderStatus.CANCELED,
+    "cancelled": OrderStatus.CANCELED,
+    "rejected": OrderStatus.CANCELED,
+    "expired": OrderStatus.CANCELED,
+}
+
+
+def _to_decimal(value: Any, default: Decimal) -> Decimal:
+    """Safely coerce an exchange payload field to Decimal."""
+    if value is None or value == "":
+        return default
+    return Decimal(str(value))
+
+
+def _parse_order_status(
+    value: Any, default: OrderStatus = OrderStatus.OPEN
+) -> OrderStatus:
+    """Map an exchange order status string (or None) to OrderStatus."""
+    if not value:
+        return default
+    return _ORDER_STATUS_MAP.get(str(value).lower(), default)
+
 
 class SecurityViolationError(PermissionError):
     """Raised when an unauthorized or forbidden action is attempted."""
@@ -462,10 +487,12 @@ class ExchangeService:
                 order_type=order_type,
                 price=price,
                 amount=amount,
-                status=OrderStatus(raw.get("status", "open")),
-                filled=Decimal(str(raw.get("filled", "0.0"))),
-                remaining=Decimal(str(raw.get("remaining", str(amount)))),
-                cost=Decimal(str(raw.get("cost", "0.0"))),
+                status=_parse_order_status(
+                    raw.get("status"), default=OrderStatus.OPEN
+                ),
+                filled=_to_decimal(raw.get("filled"), Decimal("0.0")),
+                remaining=_to_decimal(raw.get("remaining"), amount),
+                cost=_to_decimal(raw.get("cost"), Decimal("0.0")),
                 fee=Decimal("0.0"),
             )
         except Exception as exc:
@@ -491,6 +518,10 @@ class ExchangeService:
         self._ensure_paper_balance(base)
         self._ensure_paper_balance(quote)
 
+        rules = self.get_symbol_rules(symbol)
+        fee_rate = self.settings.FEE_RATE
+        order_id = f"paper-{uuid.uuid4().hex[:8]}"
+
         if side == OrderSide.BUY:
             required_quote = price * amount
             if self._paper_balances[quote].free < required_quote:
@@ -499,6 +530,29 @@ class ExchangeService:
                     f"have {self._paper_balances[quote].free}, "
                     f"need {required_quote}"
                 )
+            if order_type == OrderType.MARKET:
+                fee = quantize_down(amount * fee_rate, rules["step_size"])
+                received_base = amount - fee
+                self._paper_balances[quote].free -= required_quote
+                self._paper_balances[quote].total -= required_quote
+                self._paper_balances[base].free += received_base
+                self._paper_balances[base].total += received_base
+                order = Order(
+                    id=order_id,
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    price=price,
+                    amount=amount,
+                    status=OrderStatus.CLOSED,
+                    filled=amount,
+                    remaining=Decimal("0.0"),
+                    cost=required_quote,
+                    fee=fee,
+                )
+                self._paper_orders[order_id] = order
+                return order
+
             self._paper_balances[quote].free -= required_quote
             self._paper_balances[quote].used += required_quote
         else:
@@ -508,10 +562,33 @@ class ExchangeService:
                     f"have {self._paper_balances[base].free}, "
                     f"need {amount}"
                 )
+            if order_type == OrderType.MARKET:
+                cost = price * amount
+                fee = quantize_down(cost * fee_rate, rules["tick_size"])
+                received_quote = cost - fee
+                self._paper_balances[base].free -= amount
+                self._paper_balances[base].total -= amount
+                self._paper_balances[quote].free += received_quote
+                self._paper_balances[quote].total += received_quote
+                order = Order(
+                    id=order_id,
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    price=price,
+                    amount=amount,
+                    status=OrderStatus.CLOSED,
+                    filled=amount,
+                    remaining=Decimal("0.0"),
+                    cost=cost,
+                    fee=fee,
+                )
+                self._paper_orders[order_id] = order
+                return order
+
             self._paper_balances[base].free -= amount
             self._paper_balances[base].used += amount
 
-        order_id = f"paper-{uuid.uuid4().hex[:8]}"
         order = Order(
             id=order_id,
             symbol=symbol,
@@ -561,17 +638,27 @@ class ExchangeService:
         client = self._get_client()
         try:
             raw = await client.cancel_order(order_id, symbol)
+            raw_side = raw.get("side")
+            raw_type = raw.get("type")
             return Order(
-                id=str(raw["id"]),
+                id=str(raw.get("id") or order_id),
                 symbol=symbol,
-                side=OrderSide(raw.get("side", "buy")),
-                order_type=OrderType(raw.get("type", "limit")),
-                price=Decimal(str(raw.get("price", "0.0"))),
-                amount=Decimal(str(raw.get("amount", "0.0"))),
+                side=(
+                    OrderSide(str(raw_side).lower())
+                    if raw_side
+                    else OrderSide.BUY
+                ),
+                order_type=(
+                    OrderType(str(raw_type).lower())
+                    if raw_type
+                    else OrderType.LIMIT
+                ),
+                price=_to_decimal(raw.get("price"), Decimal("0.0")),
+                amount=_to_decimal(raw.get("amount"), Decimal("0.0")),
                 status=OrderStatus.CANCELED,
-                filled=Decimal(str(raw.get("filled", "0.0"))),
-                remaining=Decimal(str(raw.get("remaining", "0.0"))),
-                cost=Decimal(str(raw.get("cost", "0.0"))),
+                filled=_to_decimal(raw.get("filled"), Decimal("0.0")),
+                remaining=_to_decimal(raw.get("remaining"), Decimal("0.0")),
+                cost=_to_decimal(raw.get("cost"), Decimal("0.0")),
                 fee=Decimal("0.0"),
             )
         except Exception as exc:
@@ -605,22 +692,35 @@ class ExchangeService:
 
             orders: list[Order] = []
             for raw in raw_orders:
+                raw_amount = _to_decimal(raw.get("amount"), Decimal("0.0"))
+                raw_side = raw.get("side")
+                raw_type = raw.get("type")
                 orders.append(
                     Order(
                         id=str(raw["id"]),
                         symbol=str(
                             raw.get("symbol") or symbol or self.settings.SYMBOL
                         ),
-                        side=OrderSide(raw["side"]),
-                        order_type=OrderType(raw["type"]),
-                        price=Decimal(str(raw["price"])),
-                        amount=Decimal(str(raw["amount"])),
-                        status=OrderStatus.OPEN,
-                        filled=Decimal(str(raw.get("filled", "0.0"))),
-                        remaining=Decimal(
-                            str(raw.get("remaining", str(raw["amount"])))
+                        side=(
+                            OrderSide(str(raw_side).lower())
+                            if raw_side
+                            else OrderSide.BUY
                         ),
-                        cost=Decimal(str(raw.get("cost", "0.0"))),
+                        order_type=(
+                            OrderType(str(raw_type).lower())
+                            if raw_type
+                            else OrderType.LIMIT
+                        ),
+                        price=_to_decimal(raw.get("price"), Decimal("0.0")),
+                        amount=raw_amount,
+                        status=_parse_order_status(
+                            raw.get("status"), default=OrderStatus.OPEN
+                        ),
+                        filled=_to_decimal(raw.get("filled"), Decimal("0.0")),
+                        remaining=_to_decimal(
+                            raw.get("remaining"), raw_amount
+                        ),
+                        cost=_to_decimal(raw.get("cost"), Decimal("0.0")),
                         fee=Decimal("0.0"),
                     )
                 )
@@ -638,34 +738,38 @@ class ExchangeService:
         client = self._get_client()
         try:
             raw = await client.fetch_order(order_id, symbol)
-            status_str = str(raw.get("status", "open")).lower()
-            status_map = {
-                "open": OrderStatus.OPEN,
-                "closed": OrderStatus.CLOSED,
-                "canceled": OrderStatus.CANCELED,
-                "cancelled": OrderStatus.CANCELED,
-                "rejected": OrderStatus.CANCELED,
-                "expired": OrderStatus.CANCELED,
-            }
-            status = status_map.get(status_str, OrderStatus.OPEN)
-            avg_or_price = raw.get("average") or raw.get("price") or "0.0"
+            status = _parse_order_status(
+                raw.get("status"), default=OrderStatus.OPEN
+            )
+            avg_or_price = raw.get("average") or raw.get("price")
+            amount = _to_decimal(raw.get("amount"), Decimal("0.0"))
             fee_obj = raw.get("fee")
             fee_cost = (
-                Decimal(str(fee_obj.get("cost", "0.0")))
-                if isinstance(fee_obj, dict) and fee_obj.get("cost")
+                _to_decimal(fee_obj.get("cost"), Decimal("0.0"))
+                if isinstance(fee_obj, dict)
                 else Decimal("0.0")
             )
+            raw_side = raw.get("side")
+            raw_type = raw.get("type")
             return Order(
                 id=str(raw["id"]),
                 symbol=str(raw.get("symbol") or symbol),
-                side=OrderSide(raw["side"]),
-                order_type=OrderType(raw["type"]),
-                price=Decimal(str(avg_or_price)),
-                amount=Decimal(str(raw["amount"])),
+                side=(
+                    OrderSide(str(raw_side).lower())
+                    if raw_side
+                    else OrderSide.BUY
+                ),
+                order_type=(
+                    OrderType(str(raw_type).lower())
+                    if raw_type
+                    else OrderType.LIMIT
+                ),
+                price=_to_decimal(avg_or_price, Decimal("0.0")),
+                amount=amount,
                 status=status,
-                filled=Decimal(str(raw.get("filled") or "0.0")),
-                remaining=Decimal(str(raw.get("remaining") or raw["amount"])),
-                cost=Decimal(str(raw.get("cost") or "0.0")),
+                filled=_to_decimal(raw.get("filled"), Decimal("0.0")),
+                remaining=_to_decimal(raw.get("remaining"), amount),
+                cost=_to_decimal(raw.get("cost"), Decimal("0.0")),
                 fee=fee_cost,
             )
         except Exception as exc:

@@ -57,6 +57,20 @@ class Settings(BaseSettings):
         default=Decimal("0.05"),
         description="Relative price spread (+/- %) for dynamic grid bounds",
     )
+    ENABLE_BALANCED_GRID_INIT: bool = Field(
+        default=True,
+        description=(
+            "Seed base inventory via market buy on grid startup so upper "
+            "SELL levels are placed immediately"
+        ),
+    )
+    GRID_RECENTER_DRIFT_PCT: Decimal = Field(
+        default=Decimal("0.03"),
+        description=(
+            "Relative drift threshold outside grid bounds for dynamic "
+            "re-centering (e.g. 0.03 = 3%)"
+        ),
+    )
     COIN_EVALUATION_INTERVAL_MINUTES: int = Field(
         default=15,
         description="Interval in minutes between autonomous AI rankings",
@@ -115,7 +129,7 @@ class Settings(BaseSettings):
     RSS_FEEDS: list[str] = Field(
         default_factory=lambda: [
             "https://cointelegraph.com/rss",
-            "https://www.coindesk.com/arc/outboundfeeds/rss",
+            "https://cryptoslate.com/feed/",
             "https://decrypt.co/feed",
         ],
         description="List of free public crypto news RSS feed endpoints",
@@ -148,6 +162,10 @@ class Settings(BaseSettings):
     SENTIMENT_INTERVAL_SECONDS: int = Field(
         default=300,
         description="Sentiment evaluation interval in seconds",
+    )
+    EQUITY_SNAPSHOT_INTERVAL_SECONDS: int = Field(
+        default=300,
+        description="Minimum seconds between periodic equity snapshot writes",
     )
 
     DB_PATH: str = Field(

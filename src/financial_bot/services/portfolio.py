@@ -79,6 +79,7 @@ class PortfolioManagerService:
         self.allocations: list[AssetAllocation] = []
         self.latest_ranking: CoinRankingResult | None = None
         self._last_evaluation_time: float = 0.0
+        self._last_snapshot_time: float = 0.0
         self.is_running: bool = False
         self.starting_capital_usd: Decimal = Decimal("0.00")
         self._last_heartbeat: str = datetime.now(UTC).isoformat()
@@ -204,6 +205,11 @@ class PortfolioManagerService:
         for sym, strat in list(self.active_strategies.items()):
             try:
                 await strat.tick()
+                if strat.wind_down and len(strat.active_orders) == 0:
+                    logger.info(
+                        "Wind-down complete for %s; removing strategy.", sym
+                    )
+                    del self.active_strategies[sym]
             except Exception as exc:
                 logger.error("Error in %s strategy tick: %s", sym, exc)
 
@@ -253,12 +259,14 @@ class PortfolioManagerService:
             self.storage.save_allocations(self.allocations)
 
         await self._deploy_strategies_from_allocations()
-        await self._record_equity_snapshot()
+        await self._record_equity_snapshot(force=True)
 
     async def _deploy_strategies_from_allocations(self) -> None:
-        """Deploy or update grid strategies according to allocations."""
+        """Deploy, update, or wind down strategies per allocations."""
+        active_symbols: set[str] = set()
         for alloc in self.allocations:
             if alloc.is_active and alloc.allocated_usd > Decimal("0.0"):
+                active_symbols.add(alloc.symbol)
                 if alloc.symbol not in self.active_strategies:
                     strat = GridStrategyService(
                         settings=self.settings,
@@ -285,6 +293,7 @@ class PortfolioManagerService:
                 else:
                     # Update capital and rungs on existing strategy
                     strat = self.active_strategies[alloc.symbol]
+                    strat.wind_down = False
                     strat.capital = alloc.allocated_usd
                     strat.grid_num_levels = self.dynamic_config.grid_num_levels
                     strat.grid_spread_pct = (
@@ -306,6 +315,61 @@ class PortfolioManagerService:
                                 alloc.symbol,
                                 exc,
                             )
+
+        # Clean up rotated-out coins: cancel BUYs, preserve SELLs in wind-down
+        for sym, strat in list(self.active_strategies.items()):
+            if sym in active_symbols:
+                continue
+            strat.wind_down = True
+            strat.capital = Decimal("0.00")
+            await strat.cancel_open_buy_orders()
+            if len(strat.active_orders) == 0:
+                del self.active_strategies[sym]
+            else:
+                logger.info(
+                    "Keeping %s in wind-down mode (%d open SELL order(s)).",
+                    sym,
+                    len(strat.active_orders),
+                )
+
+        # Cancel orphaned persisted BUY orders for inactive symbols
+        await self._cleanup_orphaned_persisted_buys(active_symbols)
+
+    async def _cleanup_orphaned_persisted_buys(
+        self, active_symbols: set[str]
+    ) -> None:
+        """Cancel persisted BUY orders for symbols that are not active."""
+        if self.storage is None:
+            return
+        persisted_orders = self.storage.load_active_orders()
+        canceled_by_symbol: dict[str, set[str]] = {}
+        for order in persisted_orders.values():
+            if order.side != OrderSide.BUY:
+                continue
+            if (
+                order.symbol in active_symbols
+                or order.symbol in self.active_strategies
+            ):
+                continue
+            try:
+                await self.exchange.cancel_order(order.id, order.symbol)
+            except Exception as exc:
+                logger.error(
+                    "Error canceling orphaned BUY %s for %s: %s",
+                    order.id,
+                    order.symbol,
+                    exc,
+                )
+            self.storage.delete_order(order.id)
+            canceled_by_symbol.setdefault(order.symbol, set()).add(order.id)
+
+        for sym, canceled_ids in canceled_by_symbol.items():
+            levels = self.storage.load_grid_levels(sym)
+            for lvl in levels:
+                if lvl.active_order_id in canceled_ids:
+                    lvl.active_order_id = None
+            if levels:
+                self.storage.save_grid_levels(levels, sym)
 
     async def update_dynamic_config(self, new_config: DynamicConfig) -> None:
         """Update runtime configuration and rebalance active strategies."""
@@ -364,15 +428,23 @@ class PortfolioManagerService:
         """Change capital allocation mode."""
         self.mode = mode
 
+    def _get_total_realized_pnl(self) -> Decimal:
+        """Return cumulative realized PnL from storage or strategies."""
+        if self.storage is not None:
+            return self.storage.get_total_realized_pnl()
+        return sum(
+            (s.realized_pnl for s in self.active_strategies.values()),
+            Decimal("0.00"),
+        )
+
     async def get_state(self) -> BotState:
         """Produce unified portfolio state aggregating all coins."""
         total_equity = await self.get_total_equity()
-        total_realized_pnl = Decimal("0.0")
-        total_open_orders = 0
-
-        for strat in self.active_strategies.values():
-            total_realized_pnl += strat.realized_pnl
-            total_open_orders += len(strat.active_orders)
+        total_realized_pnl = self._get_total_realized_pnl()
+        total_open_orders = sum(
+            len(strat.active_orders)
+            for strat in self.active_strategies.values()
+        )
 
         active_symbols = list(self.active_strategies.keys())
 
@@ -426,7 +498,7 @@ class PortfolioManagerService:
             self.storage.clear_equity_history()
             state = await self.get_state()
             self.storage.save_state(state)
-            await self._record_equity_snapshot()
+            await self._record_equity_snapshot(force=True)
         return await self.get_state()
 
     async def start_test_mode(
@@ -510,7 +582,7 @@ class PortfolioManagerService:
         if self.storage is not None:
             state = await self.get_state()
             self.storage.save_state(state)
-            await self._record_equity_snapshot()
+            await self._record_equity_snapshot(force=True)
 
         return await self.get_state()
 
@@ -534,9 +606,16 @@ class PortfolioManagerService:
             for t in raw_trades
         ]
 
-    async def _record_equity_snapshot(self) -> None:
+    async def _record_equity_snapshot(self, force: bool = False) -> None:
         """Persist current equity and realized PnL snapshot."""
         if self.storage is None:
+            return
+        now = time.time()
+        if (
+            not force
+            and (now - self._last_snapshot_time)
+            < self.settings.EQUITY_SNAPSHOT_INTERVAL_SECONDS
+        ):
             return
         try:
             total_equity = await self.get_total_equity()
@@ -545,10 +624,7 @@ class PortfolioManagerService:
                 self.settings.QUOTE_CURRENCY,
                 Balance(currency=self.settings.QUOTE_CURRENCY),
             ).free
-            total_pnl = sum(
-                (s.realized_pnl for s in self.active_strategies.values()),
-                Decimal("0.00"),
-            )
+            total_pnl = self._get_total_realized_pnl()
             snapshot = EquitySnapshot(
                 timestamp=datetime.now(UTC).isoformat(),
                 total_equity_usd=total_equity,
@@ -556,16 +632,14 @@ class PortfolioManagerService:
                 free_usdt=free_usdt,
             )
             self.storage.save_equity_snapshot(snapshot)
+            self._last_snapshot_time = now
         except Exception as exc:
             logger.warning("Failed to record equity snapshot: %s", exc)
 
     async def get_analytics_summary(self) -> PortfolioAnalytics:
         """Produce consolidated analytics and graph visualization data."""
         total_equity = await self.get_total_equity()
-        total_realized_pnl = sum(
-            (s.realized_pnl for s in self.active_strategies.values()),
-            Decimal("0.00"),
-        )
+        total_realized_pnl = self._get_total_realized_pnl()
 
         # 1. Capital Allocations Breakdown (Donut Chart)
 
